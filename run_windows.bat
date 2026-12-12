@@ -4,7 +4,7 @@ title EchoTaste v4.2 Local Launcher
 cd /d "%~dp0"
 
 echo ============================================================
-echo   EchoTaste v4.2 - One-Click Windows Local Launcher
+echo   EchoTaste v4.3 - One-Click Windows Local Launcher
 echo ============================================================
 echo.
 
