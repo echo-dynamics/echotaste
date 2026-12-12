@@ -4,7 +4,7 @@
 
 > **장르 태그나 재생 로그 없이, 순수 오디오 파형 물리만으로 내 사운드 취향을 지도화하고 숨은 명곡을 발굴하며 자작곡 믹싱·편곡을 코칭하는 개인 오디오 분석 도구**
 
-[🚀 Live Demo 바로 실행] (https://echotaste.streamlit.app)
+[🚀 Live Demo 바로 실행](https://echotaste.streamlit.app)
 ---
 
 ## ✨ 주요 기능 (4개 탭 구성)
