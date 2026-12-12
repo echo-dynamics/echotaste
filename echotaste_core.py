@@ -1,5 +1,5 @@
 """
-EchoTaste v3.5 — Core Audio Physics & Reservoir Engine
+EchoTaste v3.6 — Core Audio Physics & Reservoir Engine (KO / EN / JA / ZH)
 - Cache-compatible with v3.4 (v34_final / disc30_3pt_v34)
 - Improvements in v3.5:
   1) Globally optimal distinct PCA axis pairing (X and Y axes NEVER duplicate the same DNA trait)
@@ -55,7 +55,8 @@ AUDIO_EXTS = {".flac", ".wav", ".mp3", ".m4a", ".ogg"}
 CACHE_VERSION = "v34_final"
 DISC_3PT_CACHE_VER = "disc30_3pt_v34"
 DEEZER_BASE = "https://api.deezer.com"
-USER_AGENT = "EchoTaste-App/3.5"
+CORE_VERSION = "3.6"
+USER_AGENT = "EchoTaste-App/3.6"
 
 BANDS = [
     ("Sub", 20, 80),
@@ -223,6 +224,14 @@ BAND_LABELS = {
         "HighMid": "中高域 (2.5–6kHz)",
         "Air": "超高域 (6–16kHz)",
     },
+    "zh": {
+        "Sub": "超低频 (20–80Hz)",
+        "Bass": "低频 (80–250Hz)",
+        "LowMid": "中低频 (250–800Hz)",
+        "Mid": "中频 (0.8–2.5kHz)",
+        "HighMid": "中高频 (2.5–6kHz)",
+        "Air": "超高频/空气感 (6–16kHz)",
+    },
 }
 
 BAND_LABELS_MULTILINE = {
@@ -250,12 +259,21 @@ BAND_LABELS_MULTILINE = {
         "HighMid": "中高域<br>2.5–6kHz",
         "Air": "超高域<br>6–16kHz",
     },
+    "zh": {
+        "Sub": "超低频<br>20–80Hz",
+        "Bass": "低频<br>80–250Hz",
+        "LowMid": "中低频<br>250–800Hz",
+        "Mid": "中频<br>0.8–2.5kHz",
+        "HighMid": "中高频<br>2.5–6kHz",
+        "Air": "超高频<br>6–16kHz",
+    },
 }
 
 AXIS_NAMES = {
     "ko": {"Texture": "질감 밀도", "Space": "공간감", "Rhythm": "리듬·타격감", "Tone": "음색 밝기"},
     "en": {"Texture": "Texture", "Space": "Space", "Rhythm": "Rhythm", "Tone": "Tone"},
     "ja": {"Texture": "質感の密度", "Space": "空間の広がり", "Rhythm": "リズム感", "Tone": "音色の明るさ"},
+    "zh": {"Texture": "质感密度", "Space": "空间感", "Rhythm": "节奏与打击感", "Tone": "音色明暗"},
 }
 
 AXIS_TRAITS = {
@@ -277,50 +295,65 @@ AXIS_TRAITS = {
         "Rhythm": ("輪郭あるリズム", "漂うアンビエント"),
         "Tone": ("ブライト・華やか", "ウォーム・ダーク"),
     },
+    "zh": {
+        "Texture": ("浓密音墙", "清透留白"),
+        "Space": ("宽广梦幻空间", "贴耳干爽"),
+        "Rhythm": ("清晰律动", "漂浮流动"),
+        "Tone": ("明亮空气感", "温润暗调"),
+    },
 }
 
 
 def friendly_metric_name(metric: str, lang: str = "ko") -> str:
-    lang = lang if lang in ("ko", "en", "ja") else "ko"
+    lang = lang if lang in ("ko", "en", "ja", "zh") else "ko"
     b_map = BAND_LABELS[lang]
 
     if metric.endswith("_CLR_dB"):
         b = b_map.get(metric.split("_")[0], metric)
-        return {"ko": f"{b} 볼륨", "en": f"{b} Level", "ja": f"{b} の音量"}[lang]
+        return {"ko": f"{b} 볼륨", "en": f"{b} Level", "ja": f"{b} の音量", "zh": f"{b} 音量"}[lang]
     if metric.endswith("_SideRatio"):
         b = b_map.get(metric.split("_")[0], metric)
-        return {"ko": f"{b} 좌우 넓이", "en": f"{b} Stereo Width", "ja": f"{b} のステレオ幅"}[lang]
+        return {"ko": f"{b} 좌우 넓이", "en": f"{b} Stereo Width", "ja": f"{b} のステレオ幅", "zh": f"{b} 声场宽度"}[lang]
     if metric.endswith("_ICCC"):
         b = b_map.get(metric.split("_")[0], metric)
-        return {"ko": f"{b} 중앙 집중도", "en": f"{b} Center Focus", "ja": f"{b} の中央定位"}[lang]
+        return {"ko": f"{b} 중앙 집중도", "en": f"{b} Center Focus", "ja": f"{b} の中央定位", "zh": f"{b} 居中聚拢度"}[lang]
     if metric.endswith("_Flatness"):
         b = b_map.get(metric.split("_")[0], metric)
-        return {"ko": f"{b} 질감 거칠기", "en": f"{b} Grit / Texture", "ja": f"{b} のザラつき質感"}[lang]
+        return {"ko": f"{b} 질감 거칠기", "en": f"{b} Grit / Texture", "ja": f"{b} のザラつき質感", "zh": f"{b} 颗粒与噪感"}[lang]
     if metric.endswith("_ModDepth_dB"):
         prefix = metric.split("_")[0]
         if prefix == "Global":
-            return {"ko": "전체 소리 낙차(여백)", "en": "Overall Dynamic Breathing", "ja": "全体の強弱・余白"}[lang]
+            return {
+                "ko": "전체 소리 낙차(여백)", "en": "Overall Dynamic Breathing",
+                "ja": "全体の強弱・余白", "zh": "整体强弱起伏（留白）",
+            }[lang]
         b = b_map.get(prefix, prefix)
-        return {"ko": f"{b} 강약 낙차", "en": f"{b} Dynamic Contrast", "ja": f"{b} の強弱差"}[lang]
+        return {"ko": f"{b} 강약 낙차", "en": f"{b} Dynamic Contrast", "ja": f"{b} の強弱差", "zh": f"{b} 动态落差"}[lang]
 
     specials = {
         "Percussive_Ratio": {
-            "ko": "드럼·타악 비중", "en": "Drum / Percussion Presence", "ja": "ドラム・打楽器の比率",
+            "ko": "드럼·타악 비중", "en": "Drum / Percussion Presence",
+            "ja": "ドラム・打楽器の比率", "zh": "鼓组与打击乐占比",
         },
         "Crest_P95_dB": {
-            "ko": "순간 타격감(펀치)", "en": "Transient Punch", "ja": "瞬間アタック感",
+            "ko": "순간 타격감(펀치)", "en": "Transient Punch",
+            "ja": "瞬間アタック感", "zh": "瞬态打击感（弹性）",
         },
         "Peak_to_RMS_dB": {
-            "ko": "다이내믹 여유(피크)", "en": "Peak Headroom / Punch", "ja": "ピークの余裕・抑揚",
+            "ko": "다이내믹 여유(피크)", "en": "Peak Headroom / Punch",
+            "ja": "ピークの余裕・抑揚", "zh": "峰值动态余量",
         },
         "Spectral_Flux": {
-            "ko": "리듬·음색 변화 속도", "en": "Attack & Motion Energy", "ja": "アタック・変化の勢い",
+            "ko": "리듬·음색 변화 속도", "en": "Attack & Motion Energy",
+            "ja": "アタック・変化の勢い", "zh": "节奏与音色变化速度",
         },
         "Harmonic_Change_Rate": {
-            "ko": "코드·화성 변화 속도", "en": "Chord & Harmonic Motion", "ja": "コード・和声の動き",
+            "ko": "코드·화성 변화 속도", "en": "Chord & Harmonic Motion",
+            "ja": "コード・和声の動き", "zh": "和弦与和声变化速度",
         },
         "Spectral_Entropy": {
-            "ko": "음색 레이어 복잡도", "en": "Timbral Layer Complexity", "ja": "音色レイヤーの複雑さ",
+            "ko": "음색 레이어 복잡도", "en": "Timbral Layer Complexity",
+            "ja": "音色レイヤーの複雑さ", "zh": "音色层次复杂度",
         },
     }
     if metric in specials:
@@ -329,12 +362,13 @@ def friendly_metric_name(metric: str, lang: str = "ko") -> str:
 
 
 def friendly_diff_note(metric: str, z: float, lang: str = "ko") -> str:
-    lang = lang if lang in ("ko", "en", "ja") else "ko"
+    lang = lang if lang in ("ko", "en", "ja", "zh") else "ko"
     if abs(z) < 0.35:
         return {
             "ko": "취향 범위 안에 잘 맞음",
             "en": "Right in your sweet spot",
             "ja": "好みのレンジにぴったり",
+            "zh": "正好落在偏好区间内",
         }[lang]
 
     label = friendly_metric_name(metric, lang)
@@ -344,6 +378,7 @@ def friendly_diff_note(metric: str, z: float, lang: str = "ko") -> str:
             "ko": ("중앙으로 좁음" if hi else "좌우로 넓게 퍼짐"),
             "en": ("more centered" if hi else "wider spread"),
             "ja": ("中央寄り" if hi else "左右に広がり強め"),
+            "zh": ("更偏居中收窄" if hi else "左右扩散更宽"),
         }[lang]
         b = BAND_LABELS[lang].get(metric.split("_")[0], metric)
         return f"{b} {tag}"
@@ -352,12 +387,13 @@ def friendly_diff_note(metric: str, z: float, lang: str = "ko") -> str:
         "ko": "다소 강함" if hi else "다소 약함",
         "en": "higher than usual" if hi else "softer than usual",
         "ja": "やや強め" if hi else "やや控えめ",
+        "zh": "偏强" if hi else "偏弱",
     }[lang]
     return f"{label} {dir_txt}"
 
 
 def translate_mixing_tip(dev: Dict, lang: str = "ko") -> Optional[str]:
-    lang = lang if lang in ("ko", "en", "ja") else "ko"
+    lang = lang if lang in ("ko", "en", "ja", "zh") else "ko"
     m = dev["metric"]
     z = dev["z_excess"]
     if abs(z) < 0.35:
@@ -372,61 +408,73 @@ def translate_mixing_tip(dev: Dict, lang: str = "ko") -> Optional[str]:
             "ko": "초저역(20–80Hz)이 조금 과해요. 베이스·마스터에 30–40Hz 로우컷을 걸고 50–70Hz를 2~3dB 낮춰 정리해 보세요.",
             "en": "Sub bass (20–80Hz) is running heavy. Try a gentle 30–40Hz high-pass on the bass/master and trim 50–70Hz by 2–3 dB.",
             "ja": "超低域(20–80Hz)がやや多めです。ベースやマスターに30–40Hzのローカットを入れ、50–70Hzを2〜3dB下げてみてください。",
+            "zh": "超低频(20–80Hz)略显偏重。可以给贝斯或母带加一个 30–40Hz 高通滤波，并在 50–70Hz 衰减 2–3 dB。",
         },
         ("Sub_CLR_dB", False): {
             "ko": "초저역(20–80Hz) 무게감이 부족해요. 킥 서브 레이어를 더하거나 베이스 50–70Hz를 2~3dB 올려 바닥을 채워 보세요.",
             "en": "Sub bass (20–80Hz) feels light. Add a sub layer to the kick or boost 50–70Hz on the bass by 2–3 dB for weight.",
             "ja": "超低域(20–80Hz)の重みが控えめです。キックのサブ帯域を足すか、ベースの50–70Hzを2〜3dB持ち上げてみてください。",
+            "zh": "超低频(20–80Hz)下潜略显不足。可以给底鼓叠加一层 Sub 低频，或在贝斯的 50–70Hz 提升 2–3 dB 增加厚重感。",
         },
         ("Bass_CLR_dB", True): {
             "ko": "베이스(80–250Hz)가 웅웅거려요. 100–180Hz를 다이내믹 EQ로 2~3dB 다듬고 킥과 베이스가 겹치지 않게 정리해 보세요.",
             "en": "Bass (80–250Hz) sounds a bit boomy. Tame 100–180Hz by 2–3 dB with dynamic EQ and check kick-bass separation.",
             "ja": "ベース域(80–250Hz)が少し膨らんでいます。100–180HzをダイナミックEQで2〜3dB抑え、キックとの被りを整理するとスッキリします。",
+            "zh": "低频(80–250Hz)稍微有点轰头。建议用动态 EQ 在 100–180Hz 压低 2–3 dB，并梳理底鼓与贝斯的频段重叠。",
         },
         ("Bass_CLR_dB", False): {
             "ko": "베이스(80–250Hz)가 다소 얇아요. 100–160Hz를 2dB 보강하거나 따뜻한 새츄레이션으로 저역 배음을 살려 보세요.",
             "en": "Bass (80–250Hz) feels thin. Lift 100–160Hz by ~2 dB or add warm bass saturation to thicken the foundation.",
             "ja": "ベース域(80–250Hz)がやや細めです。100–160Hzを2dBほど補強するか、サチュレーションで低域の倍音を足してみてください。",
+            "zh": "低频(80–250Hz)听起来稍显单薄。可以在 100–160Hz 轻提 2 dB，或加一点温暖的饱和染色来增加低频谐波。",
         },
         ("LowMid_CLR_dB", True): {
             "ko": "중저역(250–800Hz)이 살짝 먹먹해요. 기타·패드·리버브의 300–500Hz를 2~3dB 줄이고 리버브에 250Hz 로우컷을 걸어 보세요.",
             "en": "Low-mids (250–800Hz) sound a little muddy. Carve 2–3 dB around 300–500Hz on guitars/pads and high-pass your reverb at 250Hz.",
             "ja": "中低域(250–800Hz)が少しこもっています。ギター・パッド・リバーブの300–500Hzを2〜3dB削り、リバーブに250Hzのローカットを入れると抜けます。",
+            "zh": "中低频(250–800Hz)略微发闷。可以在吉他、铺底和混响的 300–500Hz 削减 2–3 dB，并给混响加上 250Hz 高通。",
         },
         ("LowMid_CLR_dB", False): {
             "ko": "중저역(250–800Hz)의 따뜻한 몸통이 비어 있어요. 패드나 기타 바디(300–500Hz)를 1.5~2.5dB 채워주면 사운드가 풍성해져요.",
             "en": "Low-mid warmth (250–800Hz) is a bit scooped. Adding 1.5–2.5 dB around 300–500Hz on pads or guitars will give it body.",
             "ja": "中低域(250–800Hz)の温かみが控えめです。パッドやギターの300–500Hzを1.5〜2.5dB補うと厚みが出ます。",
+            "zh": "中低频(250–800Hz)的温暖厚度偏少。在铺底或吉他主体 300–500Hz 补上 1.5–2.5 dB 会更饱满。",
         },
         ("Mid_CLR_dB", True): {
             "ko": "중역(0.8–2.5kHz)에 악기가 몰려 답답할 수 있어요. 1–2kHz 대역을 다이내믹 EQ로 2dB 정도 비워 보컬·기타 자리를 나눠 보세요.",
             "en": "Midrange (0.8–2.5kHz) is crowded. Gently dip 1–2kHz by ~2 dB on backing elements to let the lead breathe.",
             "ja": "中音域(0.8–2.5kHz)が混み合っています。伴奏側の1–2kHzを2dBほど抑えて、ボーカルや主役の居場所を作ってみてください。",
+            "zh": "中频(0.8–2.5kHz)乐器堆叠较挤。可以在伴奏的 1–2kHz 用动态 EQ 轻让 2 dB，给主唱或主奏留出呼吸空间。",
         },
         ("Mid_CLR_dB", False): {
             "ko": "중역(0.8–2.5kHz) 중심 존재감이 살짝 뒤로 빠져 있어요. 보컬이나 리드 악기의 1–2kHz를 1.5~2dB 올려 보세요.",
             "en": "Midrange presence (0.8–2.5kHz) sits slightly back. Boost 1–2kHz by 1.5–2 dB on your lead vocal or main synth/guitar.",
             "ja": "中音域(0.8–2.5kHz)の存在感がやや奥まっています。ボーカルやリード楽器の1–2kHzを1.5〜2dB持ち上げてみてください。",
+            "zh": "中频(0.8–2.5kHz)主体存在感稍靠后。可以把人声或主奏乐器的 1–2kHz 提亮 1.5–2 dB。",
         },
         ("HighMid_CLR_dB", True): {
             "ko": "고중역(2.5–6kHz)이 귀에 살짝 쏠 수 있어요. 디에서나 3–4.5kHz 다이내믹 EQ로 2~3dB 부드럽게 눌러 보세요.",
             "en": "High-mids (2.5–6kHz) can feel slightly harsh. Smooth out 3–4.5kHz by 2–3 dB with a de-esser or dynamic EQ.",
             "ja": "中高域(2.5–6kHz)が少し耳に刺さりやすい状態です。ディエッサーや3–4.5kHzのダイナミックEQで2〜3dB丸めてみてください。",
+            "zh": "中高频(2.5–6kHz)略有点刺耳。建议用齿音消除器或在 3–4.5kHz 用动态 EQ 柔化 2–3 dB。",
         },
         ("HighMid_CLR_dB", False): {
             "ko": "고중역(2.5–6kHz) 윤곽선이 살짝 묻혀 있어요. 보컬이나 기타 어택(3–5kHz)을 1.5~2.5dB 살려주면 선명해져요.",
             "en": "High-mid definition (2.5–6kHz) is tucked in. Lifting 3–5kHz by 1.5–2.5 dB on vocals or guitars will add clarity.",
             "ja": "中高域(2.5–6kHz)の輪郭が控えめです。ボーカルやギターの3–5kHzを1.5〜2.5dB足すとくっきりします。",
+            "zh": "中高频(2.5–6kHz)轮廓偏暗。可以在人声或吉他的 3–5kHz 提亮 1.5–2.5 dB 让线条更清晰。",
         },
         ("Air_CLR_dB", True): {
             "ko": "초고역(6–16kHz)이 다소 쨍해요. 8–12kHz 하이쉘프를 2dB 내리거나 테이프 새츄레이션으로 끝단을 부드럽게 다듬어 보세요.",
             "en": "Top-end air (6–16kHz) is a bit sharp. Pull down an 8–12kHz high shelf by ~2 dB or soften with subtle tape saturation.",
             "ja": "超高域(6–16kHz)が少し明るすぎます。8–12kHzのハイシェルフを2dB下げるか、テープサチュレーションで角を取ってみてください。",
+            "zh": "超高频(6–16kHz)稍微过亮。可以把 8–12kHz 高架 EQ 压低 2 dB，或用磁带饱和柔化高频毛刺。",
         },
         ("Air_CLR_dB", False): {
             "ko": "초고역(6–16kHz) 개방감이 부족해 살짝 어두워요. 8–12kHz 에어 쉘프를 2~3dB 올리거나 심벌·리버브 쉬머를 열어 보세요.",
             "en": "Top-end air (6–16kHz) feels closed off. Try an 8–12kHz air shelf boost (+2–3 dB) or brighten your reverb shimmer.",
             "ja": "超高域(6–16kHz)の抜けが控えめです。8–12kHzのエアシェルフを2〜3dB上げるか、ハイハットやリバーブの煌めきを足してみてください。",
+            "zh": "超高频(6–16kHz)通透感略欠。可以试试在 8–12kHz 提升 2–3 dB 空气感高架，或打开镲片与混响高频。",
         },
     }
     if (m, hi) in eq_tips:
@@ -440,22 +488,26 @@ def translate_mixing_tip(dev: Dict, lang: str = "ko") -> Optional[str]:
                     "ko": f"{b_lbl} 저역이 좌우로 너무 퍼져 위상이 흐려질 수 있어요. 120–150Hz 이하는 M/S EQ로 중앙(모노)에 모아 보세요.",
                     "en": f"{b_lbl} is spreading too wide, which can weaken low-end focus. Try mono-ing Side frequencies below 120–150Hz.",
                     "ja": f"{b_lbl} が左右に広がりすぎています。120–150Hz以下のSide成分をカットして中央(モノラル)にまとめると芯が出ます。",
+                    "zh": f"{b_lbl} 左右扩散过宽，容易导致低频发虚。建议用 M/S EQ 把 120–150Hz 以下的侧声道切掉，收拢到正中（单声道）。",
                 }[lang]
             return {
                 "ko": f"{b_lbl} 저역이 아주 단단하게 중앙에 모여 있어요. 원한다면 120Hz 위쪽 베이스에 미세한 코러스를 살짝 더해 보세요.",
                 "en": f"{b_lbl} is tightly centered. If you want more lushness, add subtle stereo chorus only above 120Hz.",
                 "ja": f"{b_lbl} がしっかり中央にまとまっています。広がりが欲しい場合は120Hz以上の帯域だけ軽くコーラスを足してみてください。",
+                "zh": f"{b_lbl} 居中非常扎实。若想更丰满，可以只在 120Hz 以上给贝斯加一点轻微合唱效果。",
             }[lang]
         if too_wide:
             return {
                 "ko": f"{b_lbl} 공간이 기준보다 넓게 퍼져 중심이 약해질 수 있어요. 이미저 폭을 15~20% 줄이고 리드 악기를 중앙에 잡아 보세요.",
                 "en": f"{b_lbl} is wider than your reference vibe. Pull stereo width back by 15–20% and anchor your main element in the center.",
                 "ja": f"{b_lbl} の広がりが強めで中心が薄くなりがちです。ステレオ幅を15〜20%狭め、主役を中央に据えてみてください。",
+                "zh": f"{b_lbl} 声场比参考风格偏宽，中间可能略空。建议把立体声宽度收窄 15–20%，把主奏稳在正中。",
             }[lang]
         return {
             "ko": f"{b_lbl} 공간감이 다소 좁아요. 더블 트래킹·코러스·좌우 패닝이나 M/S EQ로 Side를 1.5~2.5dB 넓혀 보세요.",
             "en": f"{b_lbl} feels a bit narrow. Open up the space with double-tracking, chorus, wider panning, or +1.5–2.5 dB Side EQ.",
             "ja": f"{b_lbl} の空間がやや狭めです。ダブリングやコーラス、広めのパン振り、またはSideを1.5〜2.5dB持ち上げてみてください。",
+            "zh": f"{b_lbl} 空间感偏窄。可以通过双轨叠加、合唱、拉开声像或把 Side 提升 1.5–2.5 dB 来打开宽度。",
         }[lang]
 
     if m.endswith("_ModDepth_dB") or m == "Global_ModDepth_dB":
@@ -464,11 +516,13 @@ def translate_mixing_tip(dev: Dict, lang: str = "ko") -> Optional[str]:
                 "ko": f"{b_lbl if band != 'Global' else '전체 사운드'}의 강약 낙차가 커서 소리가 조금 성기게 들려요. 버스 컴프레서(2:1, GR 2~3dB)나 패드·리버브로 빈틈을 이어 보세요.",
                 "en": "Dynamic gaps are wide, making the mix feel a bit sparse. Try gentle bus glue compression (2:1, 2–3 dB GR) or a subtle pad/reverb bed.",
                 "ja": "強弱の落差が大きく少し隙間が目立ちます。バスコンプ(2:1・GR 2〜3dB)で馴染ませるか、パッドやリバーブで空間を繋いでみてください。",
+                "zh": "声音强弱起伏较大，听感略显稀疏。可以用总线压缩(2:1，压限 2–3 dB)粘合，或加一层柔和铺底/混响填补空隙。",
             }[lang]
         return {
             "ko": "잔향이나 압축이 꽉 차서 소리가 뭉개질 수 있어요. 리버브 Decay/Wet을 줄이거나 컴프레서 릴리즈를 짧게 풀어 숨구멍을 만들어 보세요.",
             "en": "Sustain or compression is very dense, which can blur detail. Shorten reverb decay/wet mix or ease up compression release to let it breathe.",
             "ja": "残響やコンプが詰まり気味で輪郭がぼやけやすいです。リバーブのDecay/Wetを下げるか、コンプのリリースを短くして余白を作ってみてください。",
+            "zh": "残响或压缩过满，容易让轮廓发糊。可以调低混响 Decay/Wet 比例，或缩短压缩释放时间留出呼吸空间。",
         }[lang]
 
     if m in ("Crest_P95_dB", "Peak_to_RMS_dB"):
@@ -477,11 +531,13 @@ def translate_mixing_tip(dev: Dict, lang: str = "ko") -> Optional[str]:
                 "ko": "순간 피크가 뾰족하게 튀고 있어요. 드럼/마스터 버스에 소프트 클리퍼나 빠른 어택(5–10ms) 컴프레서로 2~3dB 다듬어 보세요.",
                 "en": "Transient peaks are poking out sharply. Tame 2–3 dB on the drum or master bus with a soft clipper or fast-attack (5–10ms) compressor.",
                 "ja": "瞬間的なピークが飛び出しています。ドラムやマスターにソフトクリッパー、または速めのアタック(5–10ms)のコンプで2〜3dB整えてみてください。",
+                "zh": "瞬态峰值冒头较尖锐。建议在鼓组或总线上加软削波器(Soft Clipper)或快启动(5–10ms)压缩削平 2–3 dB。",
             }[lang]
         return {
             "ko": "타격감(펀치)이 다소 눌려 있어요. 드럼 버스 컴프레서 어택을 20–35ms로 늦추거나 Transient Shaper로 어택을 살려 보세요.",
             "en": "Punch feels a bit squashed. Slow down your drum bus compressor attack to 20–35ms or nudge attacks back with a transient shaper.",
             "ja": "アタック感(パンチ)が少し潰れ気味です。ドラムコンプのアタックを20–35msに遅らせるか、トランジェントシェイパーで輪郭を戻してみてください。",
+            "zh": "打击感(Punch)被压得有点扁。可以把鼓组压缩启动时间放慢到 20–35ms，或用瞬态塑形器找回敲击轮廓。",
         }[lang]
 
     if m.endswith("_Flatness"):
@@ -490,11 +546,13 @@ def translate_mixing_tip(dev: Dict, lang: str = "ko") -> Optional[str]:
                 "ko": f"{b_lbl}에 노이즈·디스토션 밀도가 높아요. 퍼즈 게인이나 리버브 고역 거칠기를 살짝만 낮추면 더 깔끔해져요.",
                 "en": f"{b_lbl} has heavy fuzz/noise density. Dialing back distortion gain or harsh upper harmonics slightly will improve clarity.",
                 "ja": f"{b_lbl} の歪み・ノイズ密度が高めです。ファズのゲインや高域のザラつきを少し抑えると聴きやすくなります。",
+                "zh": f"{b_lbl} 的失真与噪感密度偏高。稍微收一点法兹增益或柔化高频毛刺会让整体更耐听。",
             }[lang]
         return {
             "ko": f"{b_lbl} 질감이 기준보다 매끈해요. 아날로그 테이프/튜브 새츄레이션이나 은은한 질감 레이어를 얹어 보세요.",
             "en": f"{b_lbl} is smoother than your reference vibe. Adding light tape/tube saturation or subtle texture layers will give it character.",
             "ja": f"{b_lbl} の質感が基準より滑らかです。テープ/チューブ系サチュレーションや繊細なノイズレイヤーを足すと雰囲気が出ます。",
+            "zh": f"{b_lbl} 质感比参考风格偏光滑。叠加轻度磁带/电子管饱和或细腻的环境噪层会更有氛围。",
         }[lang]
 
     if m in ("Percussive_Ratio", "Spectral_Flux"):
@@ -503,11 +561,13 @@ def translate_mixing_tip(dev: Dict, lang: str = "ko") -> Optional[str]:
                 "ko": "타악·리듬 어택 비중이 높아요. 드럼 버스 볼륨을 1.5~2dB 낮추거나 화성 패드·리버브로 부드럽게 감싸 보세요.",
                 "en": "Percussive energy is quite forward. Lowering the drum bus by 1.5–2 dB or blending more harmonic pad will smooth the vibe.",
                 "ja": "打楽器・アタックの主張が強めです。ドラムバスを1.5〜2dB下げるか、パッドやリバーブで柔らかく包んでみてください。",
+                "zh": "打击乐和瞬态占比偏高。可以把鼓组总线压低 1.5–2 dB，或用和声铺底与混响柔和包裹。",
             }[lang]
         return {
             "ko": "리듬 어택과 추진력이 다소 약해요. 킥·스네어·하이햇의 존재감을 살짝 올리면 곡 흐름이 살아나요.",
             "en": "Rhythmic push feels slightly soft. Bringing up kick/snare/hat definition will give the track more forward motion.",
             "ja": "リズムの推進力がやや控えめです。キック・スネア・ハイハットの存在感を少し上げるとノリが出ます。",
+            "zh": "节奏推进感略弱。稍微提升底鼓、军鼓和踩镲的清晰度会让律动更活络。",
         }[lang]
 
     if m == "Harmonic_Change_Rate":
@@ -516,11 +576,13 @@ def translate_mixing_tip(dev: Dict, lang: str = "ko") -> Optional[str]:
                 "ko": "코드·화성 변화가 기준보다 잦아 다소 바쁘게 들릴 수 있어요. 패드나 지속음(드론) 레이어로 화성 전환을 부드럽게 이어 보세요.",
                 "en": "Harmonic changes happen faster than your reference vibe. A sustained pad or reverb wash can glue chord transitions together.",
                 "ja": "コード・和声の切り替わりが基準より速めです。持続パッドやリバーブを重ねると展開が滑らかに馴染みます。",
+                "zh": "和弦与和声切换比参考风格更频繁。叠加一层持续音铺底或混响，可以让和声过渡更顺滑自然。",
             }[lang]
         return {
             "ko": "코드 진행이나 화성 변화가 단조롭게 머물러 있어요. 브릿지·코러스에 서브 코드 변화나 신스·기타 보이싱 레이어를 더해 보세요.",
             "en": "Harmonic movement stays quite static compared to your reference. Try adding subtle chord voicings or counter-melody layers.",
             "ja": "和声の動きがやや単調に留まっています。サビや展開部にコードのボイシング変化や裏メロのレイヤーを足してみてください。",
+            "zh": "和声进行偏静态单一。可以在桥段或副歌加入和弦转位变化、吉他织体或副旋律层次。",
         }[lang]
 
     if m == "Spectral_Entropy":
@@ -529,11 +591,13 @@ def translate_mixing_tip(dev: Dict, lang: str = "ko") -> Optional[str]:
                 "ko": "여러 주파수에 악기·노이즈 레이어가 매우 빼곡해요. 불필요한 더블링이나 겹치는 패드 대역을 EQ로 정리하면 선명해져요.",
                 "en": "The spectrum is very dense with overlapping layers. Carving space in competing pads or noise layers will restore focus.",
                 "ja": "広い帯域に音色レイヤーが密集しています。重なり合うパッドやノイズ帯域をEQで整理すると輪郭が出ます。",
+                "zh": "多个频段的音色和噪层非常密集。用 EQ 清理彼此打架的铺底或多余叠轨会让画面更清晰。",
             }[lang]
         return {
             "ko": "음색 레이어가 기준보다 단순·미니멀해요. 배음이 풍부한 코러스 기타·아날로그 신스 패드·은은한 공간 레이어를 보태 보세요.",
             "en": "Timbral layering is sparser than your reference vibe. Blending a warm harmonic pad, chorus guitar, or subtle analog saturation can enrich it.",
             "ja": "音色のレイヤーが基準よりシンプルです。倍音豊かなシンセパッドやコーラスギター、繊細な空間レイヤーを重ねてみてください。",
+            "zh": "音色层次比参考风格偏简洁。可以叠加泛音丰富的合成器铺底、合唱吉他或轻薄的空间氛围层。",
         }[lang]
 
     return None
@@ -1284,7 +1348,7 @@ def export_profile_json(lib: Dict[str, List[Dict]], engine: Optional["EchoTasteE
         ]
 
     payload = {
-        "echotaste_profile_version": "3.5",
+        "echotaste_profile_version": "3.6",
         "exported_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "online_refs": _clean_online(lib.get("online_refs", [])),
         "online_contrast": _clean_online(lib.get("online_contrast", [])),
@@ -1366,7 +1430,7 @@ def compute_4axis_dna(track_med_A: np.ndarray, metric_names: List[str], pulse_cl
 
 def name_archetype_multilang(dna: Dict[str, float], global_dna: Dict[str, float]) -> Dict[str, str]:
     out = {}
-    for lang in ("ko", "en", "ja"):
+    for lang in ("ko", "en", "ja", "zh"):
         ranked = []
         for ax, (hi_lbl, lo_lbl) in AXIS_TRAITS[lang].items():
             abs_dev = dna[ax] - 50.0
@@ -1375,7 +1439,7 @@ def name_archetype_multilang(dna: Dict[str, float], global_dna: Dict[str, float]
             is_hi = (0.60 * abs_dev + 0.40 * rel_dev) >= 0.0
             ranked.append((salience, hi_lbl if is_hi else lo_lbl))
         ranked.sort(reverse=True)
-        sep = " · " if lang in ("ko", "ja") else " / "
+        sep = " · " if lang in ("ko", "ja", "zh") else " / "
         out[lang] = f"{ranked[0][1]}{sep}{ranked[1][1]}"
     return out
 
@@ -1802,15 +1866,16 @@ class EchoTasteEngine:
 
             labels = {}
             detail_lines = {}
-            for lang in ("ko", "en", "ja"):
+            for lang in ("ko", "en", "ja", "zh"):
                 hi_lbl, lo_lbl = AXIS_TRAITS[lang][primary_ax]
                 ax_nm = AXIS_NAMES[lang][primary_ax]
                 labels[lang] = f"← {lo_lbl} · {ax_nm} ({var_pct}%) · {hi_lbl} →"
-                dim_name = (
-                    ("가로축" if dim_i == 0 else "세로축") if lang == "ko"
-                    else (("Horizontal Axis" if dim_i == 0 else "Vertical Axis") if lang == "en"
-                          else ("横軸" if dim_i == 0 else "縦軸"))
-                )
+                dim_name = {
+                    "ko": "가로축" if dim_i == 0 else "세로축",
+                    "en": "Horizontal Axis" if dim_i == 0 else "Vertical Axis",
+                    "ja": "横軸" if dim_i == 0 else "縦軸",
+                    "zh": "横轴" if dim_i == 0 else "纵轴",
+                }[lang]
 
                 if secondary:
                     sec_ax, sec_r = secondary[0]
@@ -1820,15 +1885,19 @@ class EchoTasteEngine:
                         detail_lines[lang] = f"{dim_name} ({var_pct}%): 주로 **{ax_nm}** ({lo_lbl} ↔ {hi_lbl})을 보여주며, 양의 방향일수록 **{sec_dir}** 성향도 함께 강해집니다."
                     elif lang == "en":
                         detail_lines[lang] = f"{dim_name} ({var_pct}% variance): Mainly tracks **{ax_nm}** ({lo_lbl} ↔ {hi_lbl}), also leaning toward **{sec_dir}** on the high end."
-                    else:
+                    elif lang == "ja":
                         detail_lines[lang] = f"{dim_name} ({var_pct}%): 主に **{ax_nm}**（{lo_lbl} ↔ {hi_lbl}）を表し、プラス方向ほど **{sec_dir}** の傾向も強まります。"
+                    else:
+                        detail_lines[lang] = f"{dim_name} ({var_pct}%): 主要体现 **{ax_nm}**（{lo_lbl} ↔ {hi_lbl}），越往正方向 **{sec_dir}** 的倾向也越明显。"
                 else:
                     if lang == "ko":
                         detail_lines[lang] = f"{dim_name} ({var_pct}%): 주로 **{ax_nm}** ({lo_lbl} ↔ {hi_lbl}) 차이를 가장 크게 보여줍니다."
                     elif lang == "en":
                         detail_lines[lang] = f"{dim_name} ({var_pct}% variance): Primarily captures differences in **{ax_nm}** ({lo_lbl} ↔ {hi_lbl})."
-                    else:
+                    elif lang == "ja":
                         detail_lines[lang] = f"{dim_name} ({var_pct}%): 主に **{ax_nm}**（{lo_lbl} ↔ {hi_lbl}）の違いを最も大きく表しています。"
+                    else:
+                        detail_lines[lang] = f"{dim_name} ({var_pct}%): 主要体现曲目之间在 **{ax_nm}**（{lo_lbl} ↔ {hi_lbl}）上的差异。"
 
             meta_list.append({
                 "dim": dim_i + 1,

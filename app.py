@@ -1,6 +1,6 @@
 """
-EchoTaste v3.5 — Local & Cloud-Ready Web App (Streamlit)
-Trilingual (한국어 / English / 日本語) GUI:
+EchoTaste v3.6 — Local & Cloud-Ready Web App (Streamlit)
+Multilingual (한국어 / English / 日本語 / 中文) GUI:
   - Zero Streamlit deprecation warnings (uses width="stretch" & st.iframe with version-safe fallback)
   - Globally distinct PCA 2D Taste Map axes (X and Y never repeat the same trait)
   - Enter-key submission on Search & Discovery inputs (st.form)
@@ -47,6 +47,10 @@ for _d in (BASE_DIR / "references", BASE_DIR / "contrast", DEMO_DIR, CACHE_DIR, 
 # ==============================================================================
 # Version-Safe Streamlit Compatibility Helpers (Zero Deprecation Warnings)
 # ==============================================================================
+def _pick_lang(d: Dict[str, str], lang: str) -> str:
+    return d.get(lang, d.get("en", next(iter(d.values()), "")))
+
+
 def _stretch_kw(fn: Any) -> Dict[str, Any]:
     """Use width='stretch' on Streamlit >=1.45+, fallback to use_container_width=True on older versions."""
     try:
@@ -579,8 +583,177 @@ I18N: Dict[str, Dict[str, str]] = {
         "bank_mid": "リズムボディ (30–200ms)",
         "bank_slow": "残響・サステイン (0.15–2s)",
     },
+    "zh": {
+        "page_sub": "个人声音偏好地图 · 小众佳作挖掘 · 原创 Demo 混音教练",
+        "lib_status": "我的音乐库",
+        "fav_songs": "偏好曲目",
+        "con_songs": "对比排除",
+        "vibe_types": "偏好类型",
+        "model_fit": "区分准确度",
+        "help_fav": "定义你听音偏好的基准曲目数（包含本地 references/ 文件夹与应用内点 👍 的曲目）。10–25 首歌即可绘出很稳定的偏好地图。",
+        "help_con": "与你偏好微妙不同或不太想循环的对比曲目数。加入 10 首以上“听感接近但差点意思”的歌，能让推荐边界明显更锋利。",
+        "help_vibes": "不使用任何流派标签，完全依据纯声音物理特征（质感、空间、节奏、音色、和声变化）自动聚类的风格分组数。",
+        "help_fit": (
+            "这不是固定数值，每次点 👍/👎 添加曲目时都会实时重算！ "
+            "它通过按曲目分组的交叉验证（Group CV），衡量模型区分“偏好曲目”与“对比曲目及混音劣化样本”的能力（0–100%）。 "
+            "通常 75% 以上就很稳健；加入与偏好非常接近的对比曲（👎）时考题变难，分数可能会暂时略降，但实际挖掘会更精准。"
+        ),
+        "refresh_btn": "🔄 刷新文件夹与偏好模型",
+        "backup_header": "💾 备份与恢复偏好配置",
+        "backup_desc": "云端网页会话在刷新或重新部署后会重置。无需登录，可将偏好、对比和跳过记录导出为 JSON，下次随时一键恢复。",
+        "backup_dl": "⬇️ 导出当前配置 JSON",
+        "backup_ul": "⬆️ 上传备份 JSON",
+        "backup_replace": "覆盖当前列表（取消勾选则为合并）",
+        "backup_apply": "应用配置",
+        "backup_ok": "配置已加载！（已同步 {n} 首曲目）",
+        "backup_err": "这不是有效的 EchoTaste 配置文件 JSON。",
+        "cloud_badge": "☁️ 云端会话模式（访客相互隔离 · 如需保存请使用下方 JSON 备份）",
+        "sidebar_tip": (
+            "💡 **提示：** 没有本地音频也没关系，在 **标签 1** 直接搜歌或用一键预设就能立刻体验。 "
+            "本地运行时，`references/` 与 `contrast/` 文件夹中的音频会自动同步。"
+        ),
+        "deezer_attr": "30s Previews & Metadata via [Deezer](https://www.deezer.com)",
+        "tab_dna": "🧬 我的声音 DNA",
+        "tab_discover": "🧭 挖掘小众好歌",
+        "tab_coach": "🎚️ 原创混音教练",
+        "empty_title": "还没有添加任何偏好曲目！",
+        "empty_desc": (
+            "可以点击下方 **一键上手预设** 10 秒体验，或在下方搜索框搜 5–10 首你喜欢的歌并点 **👍 喜欢**。 "
+            "如果在本地运行，也可以直接把 FLAC/MP3 放进 `references/` 文件夹后点击左侧刷新。"
+        ),
+        "preset_header": "⚡ 第一次来？一键加载预设快速体验（6 首）",
+        "preset_shoegaze": "🌫️ 自赏 · 梦幻流行",
+        "preset_idm": "🎛️ IDM · 氛围电子",
+        "preset_indie": "🎸 独立 · 艺术摇滚",
+        "preset_done": "已加载 {n} 首预设曲目并生成你的声音 DNA！",
+        "add_online_header": "🔍 无需本地文件，搜歌建立偏好（输入后按 Enter 直接搜索）",
+        "search_placeholder": "例：Cocteau Twins, Slowdive, Radiohead, Grimes... (按 Enter)",
+        "search_btn": "搜索",
+        "btn_like": "👍 喜欢",
+        "btn_contrast": "👎 不合",
+        "btn_skip": "✖ 跳过",
+        "btn_undo": "↩ 撤销上一步",
+        "badge_liked": "👍 已收藏",
+        "badge_contrast": "👎 已排除",
+        "undone_msg": "已撤销刚才的操作。",
+        "added_like": "已加入偏好！正在实时重排剩余候选分数。",
+        "added_con": "已加入对比排除！正在实时重排剩余候选分数。",
+        "skipped_msg": "已跳过该曲目（之后挖掘不会重复出现）。",
+        "already_added": "这首歌已经在你的库里啦。",
+        "dna_section": "我的平均声音 DNA",
+        "axis_texture": "质感密度",
+        "axis_texture_sub": "清透留白 ↔ 浓密音墙",
+        "help_texture": (
+            "衡量声音把频谱空间填得多满、颗粒感有多强。\n\n"
+            "• **偏低 (0–35)：** 像原声吉他、钢琴或极简流行那样留白充足、听感清透\n"
+            "• **中等 (40–65)：** 常规乐队、独立摇滚或电子乐的均衡密度\n"
+            "• **偏高 (70–100)：** 像自赏吉他音墙、法兹失真或长混响那样层层叠满的浓密质感"
+        ),
+        "axis_space": "空间感",
+        "axis_space_sub": "贴耳干爽 ↔ 宽广梦幻",
+        "help_space": (
+            "衡量声音在耳机/音箱中是聚拢在正中贴耳，还是向左右宽阔铺开。\n\n"
+            "• **偏低 (0–30)：** 偏单声道、Lo-Fi，或人声与鼓组紧贴面前直给的干爽混音\n"
+            "• **中等 (35–65)：** 自然的立体声声像分布与适度空间混响\n"
+            "• **偏高 (70–100)：** 合唱、双轨叠加与宽广立体声混响包裹双耳的梦幻开阔空间"
+        ),
+        "axis_rhythm": "节奏与打击感",
+        "axis_rhythm_sub": "漂浮流动 ↔ 清晰弹性",
+        "help_rhythm": (
+            "综合衡量节拍规律性、打击乐占比以及瞬态敲击（Attack）的力度。\n\n"
+            "• **偏低 (0–35)：** 氛围音乐、慢板或自由拍那样弱化鼓点、漂浮流动的听感\n"
+            "• **中等 (40–65)：** 自然松弛的乐队律动与柔和节奏\n"
+            "• **偏高 (70–100)：** 像 IDM、合成器流行或放克那样底鼓军鼓利落、推进感强的节奏"
+        ),
+        "axis_tone": "音色明暗",
+        "axis_tone_sub": "温润暗调 ↔ 明亮空气感",
+        "help_tone": (
+            "反映低频（超低/贝斯）与高频（中高频/空气感）哪一端能量更突出。\n\n"
+            "• **偏低 (0–35)：** 低频厚实、高频柔和内敛的温润暗调听感\n"
+            "• **中等 (40–65)：** 低频与高频均衡自然的中性音色\n"
+            "• **偏高 (70–100)：** 镲片、合成器、气声与高频泛音闪耀通透的明亮空气感"
+        ),
+        "vibe_section": "自动划分的偏好类型",
+        "tracks_unit": "首",
+        "rep_tracks": "代表曲目",
+        "map_section": "2D 声音偏好地图",
+        "map_help_title": "❓ 这张地图的横轴和纵轴代表什么？",
+        "map_help_intro": (
+            "这张地图将每首歌测得的 37 项物理声音特征（各频段音量、声场宽度、打击感、混响密度、和声变化等），"
+            "压缩成 **最能拉开曲目差异的 2 个方向**（PCA）并展平在平面上。"
+            "**靠得越近的曲目实际听感越相似**，横轴与纵轴会自动匹配到你曲库中两个不重复的核心声音特征。"
+        ),
+        "lib_manage": "管理已添加的偏好、对比与跳过记录",
+        "remove_btn": "删除",
+        "clear_skipped_btn": "🔄 清空跳过记录 ({n} 首)",
+        "cleared_skipped_msg": "已清空跳过记录，这些歌之后可再次出现在挖掘列表中。",
+        "local_tag": "本地",
+        "online_tag": "30秒",
+        # Tab 2
+        "disc_intro": "基于你的声音 DNA 挖掘网上的小众冷门佳作或本地硬盘里被遗忘的好歌。已评价（👍/👎/✖）的歌再次搜索不会重复出现，点击后剩余候选会实时重排。",
+        "disc_need_ref": "请先在 **标签 1**（我的声音 DNA）添加至少 3 首喜欢的歌，或直接加载一键预设。",
+        "target_vibe": "聚焦的偏好类型",
+        "all_vibes": "全部偏好综合",
+        "disc_mode": "挖掘方式",
+        "mode_online": "🌐 在线小众优先挖掘",
+        "mode_local": "💾 本地文件夹高速扫描",
+        "cloud_local_note": "云端网页无法读取你的电脑硬盘，因此仅开启 **在线小众挖掘模式**；本地文件夹扫描在电脑本地运行时可用。",
+        "online_sub": "探索策略",
+        "online_artist": "深挖相似冷门乐队（按种子均衡两级关联探索）",
+        "online_kw": "按流派/氛围关键词搜冷门曲目",
+        "seed_input": "种子音乐人（逗号分隔 · 按 Enter 直接开始挖掘）",
+        "seed_placeholder": "例：Cocteau Twins, Slowdive, Radiohead",
+        "kw_input": "流派/氛围关键词（逗号分隔 · 按 Enter）",
+        "max_fans": "主流乐队过滤上限（粉丝数）",
+        "help_max_fans": "跳过 Deezer 粉丝数高于此上限的热门音乐人，优先从更冷门的地下/小众音乐人开始挖掘。调得越低越冷门。",
+        "scan_count": "最多分析曲数",
+        "start_online": "🚀 开始挖掘小众曲目",
+        "need_seed": "请至少输入 1 个种子音乐人或关键词。",
+        "local_folder": "要扫描的本地音乐文件夹路径（按 Enter 直接开始）",
+        "local_shuffle": "在大文件夹中随机抽样",
+        "start_local": "🚀 开始本地扫描",
+        "folder_not_found": "找不到输入的文件夹路径。",
+        "no_new_files": "没有可新扫描的音频文件（已评价或跳过的曲目会自动排除）。",
+        "no_new_online": "排除已评价曲目后没有剩余新候选。可以换几个种子音乐人或稍微调高粉丝上限。",
+        "results_header": "剩余挖掘候选",
+        "all_reviewed": "这一批候选曲目已全部听完！点击上方按钮再来一轮挖掘吧。",
+        "score_balance": "频段空间",
+        "score_flow": "质感动态",
+        "open_link": "官方页面 ↗",
+        "load_local_audio": "▶ 加载本地音频",
+        "show_bottom3": "区分度参考：匹配度最低的 3 首歌",
+        "download_csv": "📥 导出剩余 CSV",
+        # Tab 3
+        "coach_intro": "上传你的原创 Demo 或测试混音，系统会对照你的偏好类型从 0 秒到结尾逐段诊断，并给出可直接落地的 DAW 混音建议。",
+        "coach_source": "选择要诊断的音频",
+        "coach_upload": "直接上传文件（拖放上传）",
+        "coach_demo_folder": "从 demo/ 文件夹选择",
+        "upload_label": "上传 WAV / FLAC / MP3 / M4A 文件",
+        "demo_empty": "`demo/` 文件夹里还没有音频。请在上方切换到“直接上传文件”。",
+        "coach_target": "对照的偏好类型",
+        "auto_match": "自动匹配（最接近的偏好类型）",
+        "analyze_btn": "🎚️ 开始声音精细诊断",
+        "overall_match": "综合声音匹配度",
+        "help_overall": "综合了频段空间平衡（60%）与时间动态质感（40%），自动排除前奏/尾奏的安静淡入淡出段落，只对正片公平打分。",
+        "balance_score": "频段与空间平衡",
+        "help_balance": "衡量 6 频段音量、声场宽度、打击感、动态留白及和声变化是否落在目标偏好的核心区间（25–75%）内。",
+        "flow_score": "时间动态与质感",
+        "help_flow": "由多时间尺度储层（5ms–2s）评估瞬态起音、律动主体与长混响拖尾是否符合目标偏好分布。",
+        "matched_as": "对照基准",
+        "timeline_title": "分段匹配度时间轴（0 秒 → 结尾）",
+        "timeline_caption": "浅灰区域为前奏/尾奏淡入淡出段落，不计入平均分。",
+        "weak_title": "最值得打磨的 3 个段落（点击直接跳听）",
+        "jump_listen": "▶ 跳到这里试听",
+        "eq_title": "6 频段音色平衡（目标甜点区 vs. 你的曲目）",
+        "eq_caption": "深蓝带为目标偏好的核心范围（25–75%）。红线大幅偏离蓝带的位置可参考上方混音建议微调。",
+        "tips_title": "可直接上手的混音教练建议",
+        "tips_good": "各项核心声音指标都稳稳落在目标偏好区间内，整体平衡很棒！",
+        "tech_expander": "🔧 查看专业详细参数（各指标偏离度与时间尺度贡献）",
+        "bank_fast": "瞬态起音与打击 (5–25ms)",
+        "bank_mid": "节奏主体与律动 (30–200ms)",
+        "bank_slow": "混响拖尾与空间延续 (0.15–2s)",
+    },
 }
-
 
 def t(key: str, lang: str) -> str:
     return I18N.get(lang, I18N["ko"]).get(key, I18N["en"].get(key, key))
@@ -792,15 +965,19 @@ def get_or_load_engine(force_reload: bool = False, fast_refit: bool = False) -> 
         def _cb(frac: float, msg: str) -> None:
             bar.progress(min(1.0, max(0.0, frac)), text=f"Loading: {msg}")
 
-        engine.fit_from_workspace(
-            BASE_DIR,
-            library_override=get_active_library(),
-            include_local_folders=not IS_CLOUD,
-            mem_cache=get_mem_cache(),
-            fast_refit=fast_refit,
-            prev_best_C=prev_c,
-            progress_cb=_cb,
-        )
+        fit_params = inspect.signature(engine.fit_from_workspace).parameters
+        fit_kwargs: Dict[str, Any] = {
+            "library_override": get_active_library(),
+            "include_local_folders": not IS_CLOUD,
+            "progress_cb": _cb,
+        }
+        if "mem_cache" in fit_params:
+            fit_kwargs["mem_cache"] = get_mem_cache()
+        if "fast_refit" in fit_params:
+            fit_kwargs["fast_refit"] = fast_refit
+        if "prev_best_C" in fit_params:
+            fit_kwargs["prev_best_C"] = prev_c
+        engine.fit_from_workspace(BASE_DIR, **fit_kwargs)
         prog_placeholder.empty()
         st.session_state["engine"] = engine
     return st.session_state["engine"]
@@ -836,8 +1013,8 @@ PALETTE = ["#3b82f6", "#a855f7", "#10b981", "#f97316"]
 
 def _configure_cjk_matplotlib() -> None:
     plt.rcParams["font.sans-serif"] = [
-        "Malgun Gothic", "Yu Gothic", "Meiryo", "AppleGothic",
-        "Hiragino Sans", "Noto Sans CJK KR", "DejaVu Sans",
+        "Malgun Gothic", "Microsoft YaHei", "PingFang SC", "Yu Gothic", "Meiryo",
+        "AppleGothic", "Hiragino Sans", "Noto Sans CJK KR", "Noto Sans CJK SC", "DejaVu Sans",
     ]
     plt.rcParams["axes.unicode_minus"] = False
 
@@ -846,8 +1023,8 @@ def render_taste_map(engine: core.EchoTasteEngine, lang: str, overlay_demo: Opti
     if len(engine.ref_tracks) < 3:
         return
 
-    x_title = engine.pca_axis_meta[0]["labels"][lang] if len(engine.pca_axis_meta) >= 1 else "Axis 1"
-    y_title = engine.pca_axis_meta[1]["labels"][lang] if len(engine.pca_axis_meta) >= 2 else "Axis 2"
+    x_title = _pick_lang(engine.pca_axis_meta[0]["labels"], lang) if len(engine.pca_axis_meta) >= 1 else "Axis 1"
+    y_title = _pick_lang(engine.pca_axis_meta[1]["labels"], lang) if len(engine.pca_axis_meta) >= 2 else "Axis 2"
 
     if HAS_PLOTLY:
         fig = go.Figure()
@@ -860,7 +1037,7 @@ def render_taste_map(engine: core.EchoTasteEngine, lang: str, overlay_demo: Opti
             text_positions = ["top center" if k % 2 == 0 else "bottom center" for k in range(len(idxs))]
             hover = [
                 f"<b>{engine.ref_tracks[i]['name']}</b><br>"
-                f"Type {arch['id']}: {arch['names'][lang]}<br>"
+                f"Type {arch['id']}: {_pick_lang(arch['names'], lang)}<br>"
                 f"{t('axis_texture', lang)}: {engine.ref_tracks[i]['dna']['Texture']} | "
                 f"{t('axis_space', lang)}: {engine.ref_tracks[i]['dna']['Space']}<br>"
                 f"{t('axis_rhythm', lang)}: {engine.ref_tracks[i]['dna']['Rhythm']} | "
@@ -875,7 +1052,7 @@ def render_taste_map(engine: core.EchoTasteEngine, lang: str, overlay_demo: Opti
                 textposition=text_positions,
                 textfont=dict(size=10),
                 marker=dict(size=11, color=c, line=dict(width=1.2, color="white")),
-                name=f"Type {arch['id']}: {arch['names'][lang]} ({arch['count']})",
+                name=f"Type {arch['id']}: {_pick_lang(arch['names'], lang)} ({arch['count']})",
                 hovertext=hover,
                 hoverinfo="text",
             ))
@@ -906,7 +1083,7 @@ def render_taste_map(engine: core.EchoTasteEngine, lang: str, overlay_demo: Opti
             c = PALETTE[(arch["id"] - 1) % len(PALETTE)]
             idxs = arch["member_indices"]
             pts = engine.ref_track_pca_coords[idxs]
-            ax.scatter(pts[:, 0], pts[:, 1], s=70, color=c, label=f"Type {arch['id']}: {arch['names'][lang]}")
+            ax.scatter(pts[:, 0], pts[:, 1], s=70, color=c, label=f"Type {arch['id']}: {_pick_lang(arch['names'], lang)}")
             for i in idxs:
                 ax.annotate(engine.ref_tracks[i]["name"][:14], (engine.ref_track_pca_coords[i, 0], engine.ref_track_pca_coords[i, 1]), fontsize=8)
         ax.set_xlabel(x_title)
@@ -1041,14 +1218,16 @@ def main() -> None:
     with st.sidebar:
         st.title("🎧 EchoTaste")
         lang = st.selectbox(
-            "Language / 언어 / 言語",
-            options=["ko", "en", "ja"],
-            format_func=lambda x: {"ko": "한국어", "en": "English", "ja": "日本語"}[x],
+            "Language / 언어 / 言語 / 语言",
+            options=["ko", "en", "ja", "zh"],
+            format_func=lambda x: {"ko": "한국어", "en": "English", "ja": "日本語", "zh": "中文 (简体)"}[x],
             index=0,
         )
         st.caption(t("page_sub", lang))
         if IS_CLOUD:
             st.caption(t("cloud_badge", lang))
+        if getattr(core, "CORE_VERSION", "old") != "3.6":
+            st.warning("⚠️ `echotaste_core.py` is outdated. Please upload the matching v3.6 `echotaste_core.py` too.")
         st.divider()
 
         if st.button(t("refresh_btn", lang), **BTN_STRETCH):
@@ -1194,7 +1373,7 @@ def main() -> None:
                 for col, arch in zip(cols, row_items):
                     ad = arch["dna"]
                     with col.container(border=True):
-                        st.markdown(f"#### Type {arch['id']} · {arch['names'][lang]}")
+                        st.markdown(f"#### Type {arch['id']} · {_pick_lang(arch['names'], lang)}")
                         st.caption(f"**{arch['count']} {t('tracks_unit', lang)}** ({arch['share_pct']}%)")
                         st.progress(int(ad["Texture"]) / 100.0, text=f"{t('axis_texture', lang)}: {ad['Texture']:.0f}")
                         st.progress(int(ad["Space"]) / 100.0, text=f"{t('axis_space', lang)}: {ad['Space']:.0f}")
@@ -1210,7 +1389,7 @@ def main() -> None:
             with st.expander(t("map_help_title", lang)):
                 st.markdown(t("map_help_intro", lang))
                 for ax_m in engine.pca_axis_meta:
-                    st.markdown(f"- {ax_m['details'][lang]}")
+                    st.markdown(f"- {_pick_lang(ax_m['details'], lang)}")
             render_taste_map(engine, lang)
 
             with st.expander(t("lib_manage", lang)):
@@ -1269,7 +1448,7 @@ def main() -> None:
             vibe_options = [None] + [a["id"] for a in engine.archetypes]
             vibe_fmt = lambda vid: (
                 t("all_vibes", lang) if vid is None
-                else f"Type {vid}: {next(a['names'][lang] for a in engine.archetypes if a['id'] == vid)}"
+                else f"Type {vid}: {next(_pick_lang(a['names'], lang) for a in engine.archetypes if a['id'] == vid)}"
             )
             c_top1, c_top2 = st.columns([2, 2])
             target_arch_id = c_top1.selectbox(t("target_vibe", lang), options=vibe_options, format_func=vibe_fmt)
@@ -1606,7 +1785,7 @@ def main() -> None:
             coach_vibe_opts = [None] + [a["id"] for a in engine.archetypes]
             coach_vibe_fmt = lambda vid: (
                 t("auto_match", lang) if vid is None
-                else f"Type {vid}: {next(a['names'][lang] for a in engine.archetypes if a['id'] == vid)}"
+                else f"Type {vid}: {next(_pick_lang(a['names'], lang) for a in engine.archetypes if a['id'] == vid)}"
             )
             coach_target_id = st.selectbox(t("coach_target", lang), options=coach_vibe_opts, format_func=coach_vibe_fmt)
 
@@ -1637,7 +1816,7 @@ def main() -> None:
             if res is not None:
                 st.divider()
                 best_a = res["best_arch"]
-                st.markdown(f"### 🎵 {res['title']}  &nbsp; `{t('matched_as', lang)}: Type {best_a['id']} ({best_a['names'][lang]})`")
+                st.markdown(f"### 🎵 {res['title']}  &nbsp; `{t('matched_as', lang)}: Type {best_a['id']} ({best__pick_lang(a['names'], lang)})`")
 
                 m1, m2, m3, m4 = st.columns(4)
                 m1.metric(t("overall_match", lang), f"{res['overall_score']:.1f} / 100", help=t("help_overall", lang))
