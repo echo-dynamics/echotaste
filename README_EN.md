@@ -66,7 +66,7 @@ Your unreleased demos and personal audio files are handled with strict privacy:
 
 1. **Clone & install dependencies**
    ```bash
-   git clone https://github.com/<your-username>/echotaste.git
+   git clone https://github.com/echo-dynamics/echotaste.git
    cd echotaste
    python -m pip install -r requirements.txt
    ```
