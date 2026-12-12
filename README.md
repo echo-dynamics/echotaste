@@ -66,7 +66,7 @@ EchoTaste는 장르 태그나 대중 재생 로그(협업 필터링)에 의존�
 
 1. **저장소 클론 및 의존성 설치**
    ```bash
-   git clone https://github.com/<your-username>/echotaste.git
+   git clone https://github.com/echo-dynamics/echotaste.git
    cd echotaste
    python -m pip install -r requirements.txt
    ```
