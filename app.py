@@ -219,6 +219,8 @@ I18N: Dict[str, Dict[str, str]] = {
         "coach_upload": "파일 직접 올리기 (드래그 앤 드롭)",
         "coach_demo_folder": "demo/ 폴더에서 고르기",
         "upload_label": "WAV / FLAC / MP3 / M4A 파일 업로드",
+        "demo_privacy_cloud": "🔒 **데모 보호 안내:** 업로드한 자작곡은 분석 직후 임시 파일에서 즉시 삭제되며, 서버 영구 저장·개발자 열람·AI 학습에 절대 사용되지 않습니다. 구간 점프 재생용 오디오는 방문자 개인 세션 메모리에만 잠시 머물다 새로고침·탭 종료 시 소멸됩니다. (100% 오프라인 처리를 원하면 GitHub에서 로컬 실행 가능)",
+        "demo_privacy_local": "🔒 **100% 로컬 처리:** 모든 자작곡 오디오 분석은 내 컴퓨터 내부에서만 실행되며 외부 서버로 전송되지 않습니다.",
         "demo_empty": "`demo/` 폴더에 음원이 없어요. 위에서 '파일 직접 올리기'를 선택해 업로드해 보세요.",
         "coach_target": "비교 기준 취향 타입",
         "auto_match": "자동 매칭 (가장 가까운 내 취향 타입)",
@@ -393,6 +395,8 @@ I18N: Dict[str, Dict[str, str]] = {
         "coach_upload": "Upload File (Drag & Drop)",
         "coach_demo_folder": "Pick from demo/ Folder",
         "upload_label": "Upload WAV / FLAC / MP3 / M4A",
+        "demo_privacy_cloud": "🔒 **Demo Privacy Notice:** Uploaded tracks are deleted from temporary storage immediately after analysis and are never saved on the server, viewed by the developer, or used for AI training. Playback audio stays only in your isolated session memory and disappears on refresh or tab close. (Run locally from GitHub for 100% offline processing.)",
+        "demo_privacy_local": "🔒 **100% Local Processing:** All demo audio analysis runs strictly on your own computer and is never sent to any external server.",
         "demo_empty": "No files in `demo/` yet. Select 'Upload File' above to analyze a track.",
         "coach_target": "Reference Vibe to Compare Against",
         "auto_match": "Auto-Match Closest Vibe Type",
@@ -567,6 +571,8 @@ I18N: Dict[str, Dict[str, str]] = {
         "coach_upload": "ファイルをアップロード（ドラッグ＆ドロップ）",
         "coach_demo_folder": "demo/ フォルダから選ぶ",
         "upload_label": "WAV / FLAC / MP3 / M4A をアップロード",
+        "demo_privacy_cloud": "🔒 **デモ音源の保護について:** アップロードした自作曲は解析直後に一時ファイルから即削除され、サーバーへの永続保存・開発者による閲覧・AI学習には一切使用されません。試聴用データも個人の一時セッションメモリのみに留まり、更新またはタブ終了時に消去されます。（完全オフライン処理はGitHubからローカル実行可能です）",
+        "demo_privacy_local": "🔒 **100% ローカル処理:** 自作曲の音声解析はすべてご自身のPC内のみで実行され、外部サーバーへ送信されることはありません。",
         "demo_empty": "`demo/` フォルダに音源がありません。上で「ファイルをアップロード」を選んでみてください。",
         "coach_target": "比較する好みタイプ",
         "auto_match": "自動マッチ（最も近い好みタイプ）",
@@ -741,6 +747,8 @@ I18N: Dict[str, Dict[str, str]] = {
         "coach_upload": "直接上传文件（拖放上传）",
         "coach_demo_folder": "从 demo/ 文件夹选择",
         "upload_label": "上传 WAV / FLAC / MP3 / M4A 文件",
+        "demo_privacy_cloud": "🔒 **原创 Demo 隐私保护说明：** 上传的音频在分析完成后会立即从临时目录删除，绝不会保存在服务器、被开发者查看或用于 AI 训练。用于跳段试听的音频仅暂存于您独立的会话内存中，刷新或关闭标签页即自动销毁。（如需 100% 离线处理，可从 GitHub 下载到本地运行）",
+        "demo_privacy_local": "🔒 **100% 本地处理：** 所有原创音频分析均仅在您的电脑本地完成，绝不会上传至任何外部服务器。",
         "demo_empty": "`demo/` 文件夹里还没有音频。请在上方切换到“直接上传文件”。",
         "coach_target": "对照的偏好类型",
         "auto_match": "自动匹配（最接近的偏好类型）",
@@ -1797,6 +1805,8 @@ def main() -> None:
                         selected_path = picked
                         selected_name = picked.name
                         selected_bytes = picked.read_bytes()
+
+            st.caption(t("demo_privacy_cloud" if IS_CLOUD else "demo_privacy_local", lang))
 
             coach_vibe_opts = [None] + [a["id"] for a in engine.archetypes]
             coach_vibe_fmt = lambda vid: (
