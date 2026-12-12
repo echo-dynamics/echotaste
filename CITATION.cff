@@ -1,22 +1,38 @@
 cff-version: 1.2.0
 message: "If you use this software, methodology, or any part of this repository in your research, audio workflow, or project, please cite it as below."
 type: software
-title: "EchoTaste: Asymmetric Multi-Timescale Physical Reservoir Computing & Psychoacoustic DSP for Personal Audio Taste and Demo Mix Feedback"
+title: "EchoTaste: Asymmetric Trap-Dynamics Reservoir Computing & Psychoacoustic DSP for Waveform-Only Music Discovery and Demo Mix/Arrangement Coaching"
+abstract: >-
+  EchoTaste is a personal audio physics engine for taste mapping, obscure-first
+  music discovery, and demo mix/arrangement coaching that scores tracks purely
+  from audio waveforms without genre tags or listening-log bias. Following
+  Stage 0 preprocessing (44.1 kHz stereo, 6th-order 16 kHz Butterworth LPF,
+  -14 LUFS loudness normalization), it combines Engine A (37 explicit
+  psychoacoustic descriptors with non-parametric P25-P75 IQR corridors) and
+  Engine B (continuous dual-clock asymmetric trap-dynamics reservoir computing
+  across 5 ms-2 s timescales, 6 synthetic mix-defect hard negatives,
+  track-grouped cross-validation, and diagonal Mahalanobis proximity).
+  External open APIs (Deezer, Apple iTunes, ListenBrainz/MusicBrainz) are used
+  strictly to gather 30s audio previews while ranking remains 100%
+  waveform-driven, paired with mix-vs-arrangement cross-diagnosis, energy-arc
+  analysis, and low-end phase/mono compatibility checks.
 authors:
   - alias: "echo-dynamics"
 version: "4.2.0"
-date-released: 2026-12-12
+date-released: "2026-12-12"
 url: "https://echotaste.streamlit.app"
 repository-code: "https://github.com/echo-dynamics/echotaste"
 license: "MIT"
 keywords:
   - "reservoir-computing"
+  - "trap-dynamics"
+  - "psychoacoustics"
   - "audio-signal-processing"
   - "music-information-retrieval"
   - "music-discovery"
-  - "psychoacoustics"
-  - "demo-mix-feedback"
+  - "demo-mix-coaching"
+  - "arrangement-analysis"
   - "audio-feature-extraction"
   - "loudness-normalization"
+  - "mahalanobis-distance"
   - "streamlit"
- 
