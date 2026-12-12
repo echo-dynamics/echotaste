@@ -65,7 +65,7 @@ EchoTaste 不依赖流派标签或大众播放记录（协同过滤），仅通�
 
 1. **克隆仓库并安装依赖**
    ```bash
-   git clone https://github.com/<your-username>/echotaste.git
+   git clone https://github.com/echo-dynamics/echotaste.git
    cd echotaste
    python -m pip install -r requirements.txt
    ```
