@@ -1,5 +1,5 @@
 """
-EchoTaste v3.8 — Local & Cloud-Ready Web App (Streamlit)
+EchoTaste v3.9 — Local & Cloud-Ready Web App (Streamlit)
 Multilingual (한국어 / English / 日本語 / 中文) GUI:
   - Zero Streamlit deprecation warnings (uses width="stretch" & st.iframe with version-safe fallback)
   - Globally distinct PCA 2D Taste Map axes (X and Y never repeat the same trait)
@@ -247,6 +247,8 @@ I18N: Dict[str, Dict[str, str]] = {
         "preview_expired_inline": "만료됨 · 위 갱신 클릭",
         "preview_stale_warn": "⏰ 미리듣기 링크 생성 후 12분 이상 지났어요. 재생이 안 되면 새로고침 대신 **🔄 미리듣기 갱신**을 눌러주세요 (목록·점수 유지).",
         "preview_refreshed_ok": "미리듣기 링크 {n}곡을 새로고침했어요!",
+        "auto_level_toggle": "🔊 음량 자동 맞춤 (-16 LUFS 기준)",
+        "auto_level_help": "음압이 큰 곡의 미리듣기 볼륨을 자동으로 낮춰 곡마다 소리가 툭 튀는 현상을 줄입니다. (브라우저 보안상 증폭 없이 감쇠만 적용)",
         # Tab 3
         "coach_intro": "자작곡 데모나 테스트 음원을 올리면 내 취향 타입을 기준으로 0초부터 끝까지 사운드를 진단하고 바로 써먹을 믹싱 팁을 알려드려요.",
         "coach_source": "진단할 음원 선택",
@@ -430,6 +432,8 @@ I18N: Dict[str, Dict[str, str]] = {
         "preview_expired_inline": "Expired · Click Refresh",
         "preview_stale_warn": "⏰ Preview links are over 12 minutes old. If playback stops, click **🔄 Refresh Audio** instead of refreshing the page (keeps your list & scores).",
         "preview_refreshed_ok": "Refreshed {n} preview links!",
+        "auto_level_toggle": "🔊 Auto-Level Playback (-16 LUFS target)",
+        "auto_level_help": "Automatically lowers playback volume on loud tracks so previews stay evenly matched. (Attenuation-only due to browser CORS.)",
         # Tab 3
         "coach_intro": "Upload a demo or mix to get a second-by-second match timeline and practical DAW mixing tips tailored to your vibe.",
         "coach_source": "Track Source",
@@ -613,6 +617,8 @@ I18N: Dict[str, Dict[str, str]] = {
         "preview_expired_inline": "期限切れ · 上で更新",
         "preview_stale_warn": "⏰ 試聴リンクの取得から12分以上経過しました。再生できない時はページ更新ではなく **🔄 試聴リンク更新** を押してください（一覧とスコアは維持されます）。",
         "preview_refreshed_ok": "試聴リンク（{n}曲）を更新しました！",
+        "auto_level_toggle": "🔊 音量を自動揃え（-16 LUFS基準）",
+        "auto_level_help": "音圧の高い曲の試聴音量を自動で下げ、曲ごとの音量差を抑えます。（ブラウザ仕様上、減衰のみ適用）",
         # Tab 3
         "coach_intro": "自作曲デモやテスト音源を入れると、好みタイプを基準に0秒から最後まで診断し、具体的なDAWミキシング助言を出します。",
         "coach_source": "診断する音源の選び方",
@@ -796,6 +802,8 @@ I18N: Dict[str, Dict[str, str]] = {
         "preview_expired_inline": "链接过期 · 点上方刷新",
         "preview_stale_warn": "⏰ 试听链接已超过 12 分钟。如无法播放，请点击 **🔄 刷新试听链接** 而不是刷新网页（保留当前列表与分数）。",
         "preview_refreshed_ok": "已刷新 {n} 首曲目的试听链接！",
+        "auto_level_toggle": "🔊 试听音量自动均衡（-16 LUFS 标准）",
+        "auto_level_help": "自动压低响度偏高曲目的试听音量，减少切歌时忽大忽小的问题。（受浏览器跨域限制，仅做衰减均衡）",
         # Tab 3
         "coach_intro": "上传你的原创 Demo 或测试混音，系统会对照你的偏好类型从 0 秒到结尾逐段诊断，并给出可直接落地的 DAW 混音建议。",
         "coach_source": "选择要诊断的音频",
@@ -842,11 +850,22 @@ def t(key: str, lang: str) -> str:
 # Custom JS Audio Player (Uses st.iframe on Modern Streamlit -> Zero Warnings)
 # ==============================================================================
 def render_custom_audio_player(
-    container, url: str, player_id: str, expired_msg: str = "Expired · Refresh above"
+    container,
+    url: str,
+    player_id: str,
+    expired_msg: str = "Expired · Refresh above",
+    volume: float = 1.0,
+    gain_db: float = 0.0,
 ) -> None:
     url_js = json.dumps(url)
     pid_js = json.dumps(str(player_id))
     exp_js = json.dumps(expired_msg)
+    vol_val = float(np.clip(volume, 0.05, 1.0))
+    vol_js = f"{vol_val:.3f}"
+    lvl_badge_html = (
+        f'<span class="lvl" title="Auto-Level {gain_db:+.1f} dB (vol {int(round(vol_val * 100))}%)">{gain_db:+.1f}dB</span>'
+        if gain_db <= -0.5 else ""
+    )
 
     player_html = f"""<!DOCTYPE html>
 <html>
@@ -880,6 +899,13 @@ def render_custom_audio_player(
   .time.expired {{
     color: #fbbf24; font-weight: 600; font-size: 10.5px;
   }}
+  .lvl {{
+    font-size: 10px; font-variant-numeric: tabular-nums;
+    color: #93c5fd; background: rgba(59,130,246,0.18);
+    border: 1px solid rgba(96,165,250,0.35);
+    border-radius: 999px; padding: 1px 6px;
+    white-space: nowrap; flex-shrink: 0;
+  }}
   .seek {{
     flex: 1; min-width: 40px; height: 5px; -webkit-appearance: none; appearance: none;
     background: #475569; border-radius: 4px; outline: none; cursor: pointer;
@@ -903,6 +929,7 @@ def render_custom_audio_player(
     </button>
     <span class="time" id="timeLbl">0:00 / 0:30</span>
     <input class="seek" id="seekBar" type="range" min="0" max="100" value="0" step="0.2">
+    {lvl_badge_html}
     <button id="muteBtn" title="Mute" aria-label="Mute">
       <svg id="volIcon" viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02z"/></svg>
     </button>
@@ -912,8 +939,10 @@ def render_custom_audio_player(
   const SRC = {url_js};
   const PID = {pid_js};
   const EXPIRED_MSG = {exp_js};
+  const BASE_VOL = {vol_js};
   const audio = new Audio();
   audio.preload = "none";
+  audio.volume = BASE_VOL;
   let loaded = false;
 
   const playBtn = document.getElementById("playBtn");
@@ -970,6 +999,7 @@ def render_custom_audio_player(
       loaded = true;
     }}
     if (audio.paused) {{
+      audio.volume = BASE_VOL;
       if (bc) bc.postMessage({{ playingId: PID }});
       audio.play().then(function() {{
         playIcon.innerHTML = PAUSE_SVG;
@@ -1383,8 +1413,8 @@ def main() -> None:
         st.caption(t("page_sub", lang))
         if IS_CLOUD:
             st.caption(t("cloud_badge", lang))
-        if getattr(core, "CORE_VERSION", "old") != "3.8":
-            st.warning("⚠️ `echotaste_core.py` is outdated. Please upload the matching v3.8 `echotaste_core.py` too.")
+        if getattr(core, "CORE_VERSION", "old") != "3.9":
+            st.warning("⚠️ `echotaste_core.py` is outdated. Please upload the matching v3.9 `echotaste_core.py` too.")
         st.divider()
 
         if st.button(t("refresh_btn", lang), **BTN_STRETCH):
@@ -1837,6 +1867,16 @@ def main() -> None:
                         **DL_STRETCH,
                     )
 
+                    auto_level_on = False
+                    if has_online_res:
+                        al_toggle_fn = getattr(st, "toggle", st.checkbox)
+                        auto_level_on = al_toggle_fn(
+                            t("auto_level_toggle", lang),
+                            value=True,
+                            help=t("auto_level_help", lang),
+                            key="disc_auto_level_toggle",
+                        )
+
                     top_n = min(15, len(results))
                     active_target_id = st.session_state.get("disc_target_arch_id", target_arch_id)
 
@@ -1870,9 +1910,15 @@ def main() -> None:
 
                             if r["mode"] == "online":
                                 if r.get("preview"):
+                                    if auto_level_on and hasattr(core, "compute_auto_volume"):
+                                        p_vol, p_db = core.compute_auto_volume(r.get("orig_lufs"), target_lufs=-16.0)
+                                    else:
+                                        p_vol, p_db = 1.0, 0.0
                                     render_custom_audio_player(
                                         col_play, r["preview"], f"disc_{r['id']}",
                                         expired_msg=t("preview_expired_inline", lang),
+                                        volume=p_vol,
+                                        gain_db=p_db,
                                     )
                                 if r.get("link"):
                                     col_play.markdown(f"[{t('open_link', lang)}]({r['link']})")

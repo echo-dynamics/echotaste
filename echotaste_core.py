@@ -1,5 +1,5 @@
 """
-EchoTaste v3.8 — Core Audio Physics, Deep Coach, URL Sync & Auto-Refresh Engine (KO / EN / JA / ZH)
+EchoTaste v3.9 — Core Audio Physics, Deep Coach, URL Sync & Auto-Level Engine (KO / EN / JA / ZH)
 - Cache-compatible with v3.4 (v34_final / disc30_3pt_v34)
 - Improvements in v3.5:
   1) Globally optimal distinct PCA axis pairing (X and Y axes NEVER duplicate the same DNA trait)
@@ -58,8 +58,8 @@ AUDIO_EXTS = {".flac", ".wav", ".mp3", ".m4a", ".ogg"}
 CACHE_VERSION = "v34_final"
 DISC_3PT_CACHE_VER = "disc30_3pt_v34"
 DEEZER_BASE = "https://api.deezer.com"
-CORE_VERSION = "3.8"
-USER_AGENT = "EchoTaste-App/3.8"
+CORE_VERSION = "3.9"
+USER_AGENT = "EchoTaste-App/3.9"
 
 BANDS = [
     ("Sub", 20, 80),
@@ -927,6 +927,38 @@ def analyze_low_end_phase(
 # ==============================================================================
 # Stage 0: Leak-Proof Stereo Audio Loading & Normalization
 # ==============================================================================
+def measure_loudness_lufs(y: np.ndarray, sr: int = SR) -> float:
+    """Measure integrated loudness (LUFS) before normalization for Auto-Level playback."""
+    if HAS_PYLN:
+        try:
+            meter = pyln.Meter(sr)
+            loudness = float(meter.integrated_loudness(y.T))
+            if np.isfinite(loudness) and loudness > -70.0:
+                return float(np.clip(loudness, -60.0, 0.0))
+        except Exception:
+            pass
+    rms = float(np.sqrt(np.mean(y ** 2) + EPS))
+    est = float(20.0 * np.log10(rms + EPS) - 0.691)
+    return float(np.clip(est, -60.0, 0.0))
+
+
+def compute_auto_volume(
+    orig_lufs: Optional[float], target_lufs: float = -16.0
+) -> Tuple[float, float]:
+    """
+    Compute HTML5 audio.volume (0.15..1.0) and applied attenuation (dB) to level loud tracks
+    down to target_lufs without boosting (CORS-safe attenuation-only ReplayGain).
+    """
+    if orig_lufs is None or not np.isfinite(float(orig_lufs)):
+        return 1.0, 0.0
+    diff_db = float(target_lufs) - float(orig_lufs)
+    if diff_db >= 0.0:
+        return 1.0, 0.0
+    vol = float(np.clip(10.0 ** (diff_db / 20.0), 0.15, 1.0))
+    applied_db = round(float(20.0 * np.log10(vol)), 1)
+    return round(vol, 3), applied_db
+
+
 def normalize_loudness(y: np.ndarray, sr: int = SR, target_lufs: float = -14.0) -> np.ndarray:
     if HAS_PYLN:
         try:
@@ -954,7 +986,9 @@ def apply_16khz_lpf(y: np.ndarray, sr: int = SR) -> np.ndarray:
     return signal.sosfiltfilt(sos, y, axis=1).astype(np.float32)
 
 
-def load_audio_stereo(path: Path, max_sec: Optional[float] = None) -> np.ndarray:
+def load_audio_stereo(
+    path: Path, max_sec: Optional[float] = None, return_lufs: bool = False
+):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         y, _ = librosa.load(str(path), sr=SR, mono=False)
@@ -974,19 +1008,25 @@ def load_audio_stereo(path: Path, max_sec: Optional[float] = None) -> np.ndarray
             start = (y.shape[1] - max_samples) // 2
             y = y[:, start:start + max_samples]
 
+    orig_lufs = measure_loudness_lufs(y, SR)
     y = apply_16khz_lpf(y, SR)
-    return normalize_loudness(y, SR)
+    y_norm = normalize_loudness(y, SR)
+    if return_lufs:
+        return y_norm, orig_lufs
+    return y_norm
 
 
-def load_30s_3point_stereo(path: Path, seg_sec: float = 10.0) -> np.ndarray:
+def load_30s_3point_stereo(
+    path: Path, seg_sec: float = 10.0, return_lufs: bool = False
+):
     try:
         info = sf.info(str(path))
         dur = float(info.duration)
     except Exception:
-        return load_audio_stereo(path, max_sec=30.0)
+        return load_audio_stereo(path, max_sec=30.0, return_lufs=return_lufs)
 
     if dur <= seg_sec * 3.0 + 4.0:
-        return load_audio_stereo(path, max_sec=30.0)
+        return load_audio_stereo(path, max_sec=30.0, return_lufs=return_lufs)
 
     chunks = []
     fade_n = int(0.05 * SR)
@@ -997,7 +1037,7 @@ def load_30s_3point_stereo(path: Path, seg_sec: float = 10.0) -> np.ndarray:
                 warnings.simplefilter("ignore")
                 seg, _ = librosa.load(str(path), sr=SR, mono=False, offset=offset, duration=seg_sec)
         except Exception:
-            return load_audio_stereo(path, max_sec=30.0)
+            return load_audio_stereo(path, max_sec=30.0, return_lufs=return_lufs)
         if seg.size == 0:
             continue
         if seg.ndim == 1:
@@ -1007,7 +1047,7 @@ def load_30s_3point_stereo(path: Path, seg_sec: float = 10.0) -> np.ndarray:
         chunks.append(seg.astype(np.float32))
 
     if not chunks:
-        return load_audio_stereo(path, max_sec=30.0)
+        return load_audio_stereo(path, max_sec=30.0, return_lufs=return_lufs)
 
     y = chunks[0]
     for nxt in chunks[1:]:
@@ -1019,8 +1059,12 @@ def load_30s_3point_stereo(path: Path, seg_sec: float = 10.0) -> np.ndarray:
         else:
             y = np.hstack([y, nxt])
 
+    orig_lufs = measure_loudness_lufs(y, SR)
     y = apply_16khz_lpf(y, SR)
-    return normalize_loudness(y, SR)
+    y_norm = normalize_loudness(y, SR)
+    if return_lufs:
+        return y_norm, orig_lufs
+    return y_norm
 
 
 def extract_energetic_excerpt(y: np.ndarray, sec: float = 12.0, sr: int = SR) -> np.ndarray:
@@ -1386,9 +1430,10 @@ def load_or_compute_local_track(
             return data, hn, True
 
     max_sec = MAX_REF_SEC if role in ("ref", "contrast") else None
-    y = load_audio_stereo(path, max_sec=max_sec)
+    y, orig_lufs = load_audio_stereo(path, max_sec=max_sec, return_lufs=True)
     skip_q = role in ("ref", "contrast")
     data = analyze_track_windowed(y, tdrc, skip_quiet=skip_q)
+    data["orig_lufs"] = np.asarray([orig_lufs], dtype=np.float32)
 
     hn_B = None
     if make_hard_negs:
@@ -1431,8 +1476,9 @@ def load_or_compute_30s_local_3pt(
             mem_cache[mem_key] = data
         return data, True
 
-    y = load_30s_3point_stereo(path, seg_sec=10.0)
+    y, orig_lufs = load_30s_3point_stereo(path, seg_sec=10.0, return_lufs=True)
     data = analyze_track_windowed(y, tdrc, skip_quiet=True)
+    data["orig_lufs"] = np.asarray([orig_lufs], dtype=np.float32)
     np.savez_compressed(cache_file, **data)
     if mem_cache is not None:
         mem_cache[mem_key] = data
@@ -1487,8 +1533,9 @@ def load_or_compute_preview_track(
         tmp_mp3 = Path(tmpdir) / "preview.mp3"
         tmp_mp3.write_bytes(mp3_bytes)
         try:
-            y = load_audio_stereo(tmp_mp3, max_sec=30.0)
+            y, orig_lufs = load_audio_stereo(tmp_mp3, max_sec=30.0, return_lufs=True)
             data = analyze_track_windowed(y, tdrc, skip_quiet=True)
+            data["orig_lufs"] = np.asarray([orig_lufs], dtype=np.float32)
             hn_B = None
             if make_hard_negs:
                 # 10s excerpt keeps full 6-defect temporal diversity while cutting 👍 wait ~40%
@@ -1669,7 +1716,7 @@ def export_profile_json(lib: Dict[str, List[Dict]], engine: Optional["EchoTasteE
         ]
 
     payload = {
-        "echotaste_profile_version": "3.8",
+        "echotaste_profile_version": "3.9",
         "exported_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "online_refs": _clean_online(lib.get("online_refs", [])),
         "online_contrast": _clean_online(lib.get("online_contrast", [])),
@@ -2472,6 +2519,12 @@ class EchoTasteEngine:
         worst_m = self.metric_names[worst_i]
         worst_z = float(med_exc[worst_i])
 
+        orig_lufs: Optional[float] = None
+        if "orig_lufs" in data and len(data["orig_lufs"]) > 0:
+            v_lufs = float(data["orig_lufs"][0])
+            if np.isfinite(v_lufs):
+                orig_lufs = round(v_lufs, 1)
+
         return {
             "total_score": round(total_score, 1),
             "score_A": round(best_score_A, 1),
@@ -2481,6 +2534,7 @@ class EchoTasteEngine:
             "arch_breakdown": arch_breakdown,
             "dna": dna,
             "est_bpm": round(float(data["est_bpm"][0]), 1),
+            "orig_lufs": orig_lufs,
             "diff_note": friendly_diff_note(worst_m, worst_z, lang),
             "diff_metric": worst_m,
             "diff_z": round(worst_z, 2),
