@@ -1,5 +1,5 @@
 """
-EchoTaste v3.7 — Local & Cloud-Ready Web App (Streamlit)
+EchoTaste v3.8 — Local & Cloud-Ready Web App (Streamlit)
 Multilingual (한국어 / English / 日本語 / 中文) GUI:
   - Zero Streamlit deprecation warnings (uses width="stretch" & st.iframe with version-safe fallback)
   - Globally distinct PCA 2D Taste Map axes (X and Y never repeat the same trait)
@@ -39,6 +39,7 @@ CACHE_DIR = BASE_DIR / "cache"
 DEMO_DIR = BASE_DIR / "demo"
 REPORTS_DIR = BASE_DIR / "reports"
 IS_CLOUD = core.is_cloud_environment()
+PREVIEW_TTL_SEC = 720  # Refresh Deezer signed 30s preview links after 12 min
 
 for _d in (BASE_DIR / "references", BASE_DIR / "contrast", DEMO_DIR, CACHE_DIR, REPORTS_DIR):
     _d.mkdir(parents=True, exist_ok=True)
@@ -49,6 +50,32 @@ for _d in (BASE_DIR / "references", BASE_DIR / "contrast", DEMO_DIR, CACHE_DIR, 
 # ==============================================================================
 def _pick_lang(d: Dict[str, str], lang: str) -> str:
     return d.get(lang, d.get("en", next(iter(d.values()), "")))
+
+
+def _get_query_param(name: str) -> str:
+    try:
+        if hasattr(st, "query_params"):
+            val = st.query_params.get(name, "")
+            if isinstance(val, list):
+                return str(val[0]) if val else ""
+            return str(val or "")
+    except Exception:
+        pass
+    return ""
+
+
+def _set_query_param(name: str, value: str) -> None:
+    try:
+        if hasattr(st, "query_params"):
+            cur = _get_query_param(name)
+            if value:
+                if cur != value:
+                    st.query_params[name] = value
+            else:
+                if name in st.query_params:
+                    del st.query_params[name]
+    except Exception:
+        pass
 
 
 def _stretch_kw(fn: Any) -> Dict[str, Any]:
@@ -90,14 +117,16 @@ I18N: Dict[str, Dict[str, str]] = {
         ),
         "refresh_btn": "🔄 폴더·취향 전체 재계산",
         "backup_header": "💾 프로필 백업 · 불러오기",
-        "backup_desc": "클라우드 웹 세션은 새로고침·재배포 시 초기화됩니다. 로그인 없이 내 취향·비교군·넘긴 곡 목록을 JSON으로 저장해 두었다가 언제든 복원할 수 있어요.",
+        "backup_desc": "실수로 새로고침(F5)해도 주소창 링크로 자동 복원되며 북마크도 가능합니다. 장기 보관이나 150곡 이상일 때는 아래 JSON 백업을 함께 권장해요.",
         "backup_dl": "⬇️ 현재 프로필 JSON 저장",
         "backup_ul": "⬆️ 백업 JSON 불러오기",
         "backup_replace": "기존 목록 덮어쓰기 (해제 시 합치기)",
         "backup_apply": "프로필 적용하기",
         "backup_ok": "프로필을 불러왔어요! ({n}곡 반영)",
         "backup_err": "올바른 EchoTaste 프로필 JSON 파일이 아니에요.",
-        "cloud_badge": "☁️ 클라우드 세션 모드 (방문자별 격리 · 저장하려면 아래 JSON 백업 이용)",
+        "cloud_badge": "☁️ 클라우드 세션 모드 (주소창 자동 동기화로 F5 복원 · 북마크 가능)",
+        "url_restored_ok": "🔄 주소창 링크에서 프로필 {n}곡을 자동 복원했어요!",
+        "url_sync_trunc_note": "⚠️ 곡 수가 많아 주소창에는 최근 곡 위주로만 저장됩니다. 전체 보관에는 위 JSON 저장을 이용해 주세요.",
         "sidebar_tip": (
             "💡 **Tip:** 로컬 음원이 없어도 **1번 탭** 검색이나 스타터 프리셋으로 바로 시작할 수 있어요. "
             "로컬 실행 시 `references/` · `contrast/` 폴더의 파일도 자동 반영됩니다."
@@ -168,6 +197,7 @@ I18N: Dict[str, Dict[str, str]] = {
         "rep_tracks": "대표곡",
         "map_section": "2D 사운드 취향 지도",
         "map_help_title": "❓ 이 지도의 가로·세로 축은 무슨 뜻인가요?",
+        "map_show_labels": "🏷️ 지도에 곡명 라벨 표시 (끄면 마우스 올릴 때만 표시)",
         "map_help_intro": (
             "곡마다 측정한 37개 소리 특성(대역별 볼륨, 스테레오 넓이, 타격감, 잔향 밀도, 코드 변화 속도 등)을 "
             "**서로 차이가 가장 잘 드러나는 2개 축** (PCA)으로 압축해 평면에 펼쳐놓은 지도입니다. "
@@ -213,6 +243,10 @@ I18N: Dict[str, Dict[str, str]] = {
         "load_local_audio": "▶ 로컬 오디오 불러오기",
         "show_bottom3": "변별력 참고용: 가장 안 맞았던 하위 3곡 보기",
         "download_csv": "📥 남은 결과 CSV 저장",
+        "btn_refresh_previews": "🔄 미리듣기 갱신",
+        "preview_expired_inline": "만료됨 · 위 갱신 클릭",
+        "preview_stale_warn": "⏰ 미리듣기 링크 생성 후 12분 이상 지났어요. 재생이 안 되면 새로고침 대신 **🔄 미리듣기 갱신**을 눌러주세요 (목록·점수 유지).",
+        "preview_refreshed_ok": "미리듣기 링크 {n}곡을 새로고침했어요!",
         # Tab 3
         "coach_intro": "자작곡 데모나 테스트 음원을 올리면 내 취향 타입을 기준으로 0초부터 끝까지 사운드를 진단하고 바로 써먹을 믹싱 팁을 알려드려요.",
         "coach_source": "진단할 음원 선택",
@@ -266,14 +300,16 @@ I18N: Dict[str, Dict[str, str]] = {
         ),
         "refresh_btn": "🔄 Full Recalculate Profile",
         "backup_header": "💾 Backup / Restore Profile",
-        "backup_desc": "Cloud browser sessions reset on refresh or redeploy. Download your likes, contrasts, and skipped history as JSON to restore anytime without login.",
+        "backup_desc": "Your profile auto-syncs to the browser URL so accidental F5 refreshes restore automatically (and you can bookmark the link). Use JSON backup for long-term archives or 150+ tracks.",
         "backup_dl": "⬇️ Download Profile JSON",
         "backup_ul": "⬆️ Upload Profile JSON",
         "backup_replace": "Replace current list (uncheck to merge)",
         "backup_apply": "Apply Profile",
         "backup_ok": "Profile loaded! ({n} tracks applied)",
         "backup_err": "That doesn't look like a valid EchoTaste profile JSON.",
-        "cloud_badge": "☁️ Cloud Session Mode (Isolated per visitor · use JSON backup below to save)",
+        "cloud_badge": "☁️ Cloud Session Mode (URL auto-sync protects F5 refresh · bookmarkable)",
+        "url_restored_ok": "🔄 Auto-restored {n} tracks from your URL profile!",
+        "url_sync_trunc_note": "⚠️ Your library is large, so only the newest tracks fit in the URL. Download a JSON backup above to keep everything.",
         "sidebar_tip": (
             "💡 **Tip:** No local files? Use **Tab 1** search or starter presets to start in seconds. "
             "Locally, files in `references/` & `contrast/` are included automatically."
@@ -344,6 +380,7 @@ I18N: Dict[str, Dict[str, str]] = {
         "rep_tracks": "Examples",
         "map_section": "2D Sound Taste Map",
         "map_help_title": "❓ What do the horizontal & vertical axes mean?",
+        "map_show_labels": "🏷️ Show track labels on map (turn off for hover-only view)",
         "map_help_intro": (
             "This map compresses all 37 physical audio measurements (6-band levels, stereo width, punch, reverb density, harmonic motion) "
             "into the **2 directions** (PCA) that best separate your songs. **Closer dots sound more alike**, "
@@ -389,6 +426,10 @@ I18N: Dict[str, Dict[str, str]] = {
         "load_local_audio": "▶ Load Local Audio",
         "show_bottom3": "Sanity Check: Lowest 3 Matches",
         "download_csv": "📥 Download CSV",
+        "btn_refresh_previews": "🔄 Refresh Audio",
+        "preview_expired_inline": "Expired · Click Refresh",
+        "preview_stale_warn": "⏰ Preview links are over 12 minutes old. If playback stops, click **🔄 Refresh Audio** instead of refreshing the page (keeps your list & scores).",
+        "preview_refreshed_ok": "Refreshed {n} preview links!",
         # Tab 3
         "coach_intro": "Upload a demo or mix to get a second-by-second match timeline and practical DAW mixing tips tailored to your vibe.",
         "coach_source": "Track Source",
@@ -442,14 +483,16 @@ I18N: Dict[str, Dict[str, str]] = {
         ),
         "refresh_btn": "🔄 フォルダ・好みを全体再計算",
         "backup_header": "💾 プロフィール保存・復元",
-        "backup_desc": "クラウド版はリロード・再デプロイでセッションがリセットされます。お気に入り・比較用・スキップ履歴をJSON保存しておけば、ログイン不要でいつでも復元できます。",
+        "backup_desc": "URLへ自動同期されるため誤ってリロード(F5)しても自動復元され、ブックマークも可能です。長期保存や150曲以上の場合はJSONバックアップも併用してください。",
         "backup_dl": "⬇️ プロフィールJSON保存",
         "backup_ul": "⬆️ 保存済みJSONを読込",
         "backup_replace": "現在のリストを上書き（外すと追加）",
         "backup_apply": "プロフィールを適用",
         "backup_ok": "プロフィールを復元しました！（{n}曲を反映）",
         "backup_err": "有効なEchoTasteプロフィールJSONではありません。",
-        "cloud_badge": "☁️ クラウドモード（訪問者ごとに分離・保存は下のJSONバックアップを利用）",
+        "cloud_badge": "☁️ クラウドモード（URL自動同期でF5復元・ブックマーク対応）",
+        "url_restored_ok": "🔄 URLからプロフィール（{n}曲）を自動復元しました！",
+        "url_sync_trunc_note": "⚠️ 曲数が多いためURLには一部のみ保存されます。全件保存には上のJSON保存をご利用ください。",
         "sidebar_tip": (
             "💡 **ヒント:** ローカル音源がなくても **タブ1** の検索・プリセットですぐ試せます。"
             "ローカル実行時は `references/`・`contrast/` の曲も自動反映されます。"
@@ -520,6 +563,7 @@ I18N: Dict[str, Dict[str, str]] = {
         "rep_tracks": "代表曲",
         "map_section": "2D サウンド好みマップ",
         "map_help_title": "❓ このマップの横軸・縦軸は何を表していますか？",
+        "map_show_labels": "🏷️ マップ上に曲名ラベルを表示（オフでホバー時のみ表示）",
         "map_help_intro": (
             "各曲から抽出した37個の音の物理特徴（帯域バランス、ステレオ幅、アタック、残響密度、和声の動きなど）を、"
             "**曲同士の違いが最も大きく表れる2つの軸**（PCA）に圧縮した地図です。"
@@ -565,6 +609,10 @@ I18N: Dict[str, Dict[str, str]] = {
         "load_local_audio": "▶ ローカル音源を再生",
         "show_bottom3": "判別チェック用：最も合わなかった下位3曲を見る",
         "download_csv": "📥 残りをCSV保存",
+        "btn_refresh_previews": "🔄 試聴リンク更新",
+        "preview_expired_inline": "期限切れ · 上で更新",
+        "preview_stale_warn": "⏰ 試聴リンクの取得から12分以上経過しました。再生できない時はページ更新ではなく **🔄 試聴リンク更新** を押してください（一覧とスコアは維持されます）。",
+        "preview_refreshed_ok": "試聴リンク（{n}曲）を更新しました！",
         # Tab 3
         "coach_intro": "自作曲デモやテスト音源を入れると、好みタイプを基準に0秒から最後まで診断し、具体的なDAWミキシング助言を出します。",
         "coach_source": "診断する音源の選び方",
@@ -618,14 +666,16 @@ I18N: Dict[str, Dict[str, str]] = {
         ),
         "refresh_btn": "🔄 刷新文件夹与偏好模型",
         "backup_header": "💾 备份与恢复偏好配置",
-        "backup_desc": "云端网页会话在刷新或重新部署后会重置。无需登录，可将偏好、对比和跳过记录导出为 JSON，下次随时一键恢复。",
+        "backup_desc": "曲库会自动同步到浏览器地址栏，误按刷新(F5)也能自动恢复并可收藏书签。长期归档或超过 150 首时建议同时导出 JSON 备份。",
         "backup_dl": "⬇️ 导出当前配置 JSON",
         "backup_ul": "⬆️ 上传备份 JSON",
         "backup_replace": "覆盖当前列表（取消勾选则为合并）",
         "backup_apply": "应用配置",
         "backup_ok": "配置已加载！（已同步 {n} 首曲目）",
         "backup_err": "这不是有效的 EchoTaste 配置文件 JSON。",
-        "cloud_badge": "☁️ 云端会话模式（访客相互隔离 · 如需保存请使用下方 JSON 备份）",
+        "cloud_badge": "☁️ 云端会话模式（地址栏自动同步防 F5 丢失 · 支持收藏链接）",
+        "url_restored_ok": "🔄 已从地址栏链接自动恢复 {n} 首曲目！",
+        "url_sync_trunc_note": "⚠️ 曲库较大，地址栏仅保存最近部分曲目；完整保存请点击上方导出 JSON。",
         "sidebar_tip": (
             "💡 **提示：** 没有本地音频也没关系，在 **标签 1** 直接搜歌或用一键预设就能立刻体验。 "
             "本地运行时，`references/` 与 `contrast/` 文件夹中的音频会自动同步。"
@@ -696,6 +746,7 @@ I18N: Dict[str, Dict[str, str]] = {
         "rep_tracks": "代表曲目",
         "map_section": "2D 声音偏好地图",
         "map_help_title": "❓ 这张地图的横轴和纵轴代表什么？",
+        "map_show_labels": "🏷️ 在地图上显示曲名标签（关闭后仅在悬停时显示）",
         "map_help_intro": (
             "这张地图将每首歌测得的 37 项物理声音特征（各频段音量、声场宽度、打击感、混响密度、和声变化等），"
             "压缩成 **最能拉开曲目差异的 2 个方向**（PCA）并展平在平面上。"
@@ -741,6 +792,10 @@ I18N: Dict[str, Dict[str, str]] = {
         "load_local_audio": "▶ 加载本地音频",
         "show_bottom3": "区分度参考：匹配度最低的 3 首歌",
         "download_csv": "📥 导出剩余 CSV",
+        "btn_refresh_previews": "🔄 刷新试听链接",
+        "preview_expired_inline": "链接过期 · 点上方刷新",
+        "preview_stale_warn": "⏰ 试听链接已超过 12 分钟。如无法播放，请点击 **🔄 刷新试听链接** 而不是刷新网页（保留当前列表与分数）。",
+        "preview_refreshed_ok": "已刷新 {n} 首曲目的试听链接！",
         # Tab 3
         "coach_intro": "上传你的原创 Demo 或测试混音，系统会对照你的偏好类型从 0 秒到结尾逐段诊断，并给出可直接落地的 DAW 混音建议。",
         "coach_source": "选择要诊断的音频",
@@ -786,9 +841,12 @@ def t(key: str, lang: str) -> str:
 # ==============================================================================
 # Custom JS Audio Player (Uses st.iframe on Modern Streamlit -> Zero Warnings)
 # ==============================================================================
-def render_custom_audio_player(container, url: str, player_id: str) -> None:
+def render_custom_audio_player(
+    container, url: str, player_id: str, expired_msg: str = "Expired · Refresh above"
+) -> None:
     url_js = json.dumps(url)
     pid_js = json.dumps(str(player_id))
+    exp_js = json.dumps(expired_msg)
 
     player_html = f"""<!DOCTYPE html>
 <html>
@@ -818,6 +876,9 @@ def render_custom_audio_player(container, url: str, player_id: str) -> None:
   .time {{
     font-size: 11px; font-variant-numeric: tabular-nums;
     color: #cbd5e1; white-space: nowrap; flex-shrink: 0; min-width: 68px; text-align: center;
+  }}
+  .time.expired {{
+    color: #fbbf24; font-weight: 600; font-size: 10.5px;
   }}
   .seek {{
     flex: 1; min-width: 40px; height: 5px; -webkit-appearance: none; appearance: none;
@@ -850,6 +911,7 @@ def render_custom_audio_player(container, url: str, player_id: str) -> None:
   document.addEventListener("contextmenu", function(e) {{ e.preventDefault(); }});
   const SRC = {url_js};
   const PID = {pid_js};
+  const EXPIRED_MSG = {exp_js};
   const audio = new Audio();
   audio.preload = "none";
   let loaded = false;
@@ -885,7 +947,24 @@ def render_custom_audio_player(container, url: str, player_id: str) -> None:
     return m + ":" + (r < 10 ? "0" + r : r);
   }}
 
+  function markExpired() {{
+    playIcon.innerHTML = PLAY_SVG;
+    timeLbl.textContent = EXPIRED_MSG;
+    timeLbl.classList.add("expired");
+    loaded = false;
+  }}
+
+  audio.addEventListener("error", function() {{
+    if (loaded) markExpired();
+  }});
+
+  audio.addEventListener("playing", function() {{
+    timeLbl.classList.remove("expired");
+    playIcon.innerHTML = PAUSE_SVG;
+  }});
+
   playBtn.addEventListener("click", function() {{
+    timeLbl.classList.remove("expired");
     if (!loaded) {{
       audio.src = SRC;
       loaded = true;
@@ -894,8 +973,12 @@ def render_custom_audio_player(container, url: str, player_id: str) -> None:
       if (bc) bc.postMessage({{ playingId: PID }});
       audio.play().then(function() {{
         playIcon.innerHTML = PAUSE_SVG;
-      }}).catch(function() {{
-        playIcon.innerHTML = PLAY_SVG;
+      }}).catch(function(err) {{
+        if (err && err.name === "AbortError") {{
+          playIcon.innerHTML = PLAY_SVG;
+        }} else {{
+          markExpired();
+        }}
       }});
     }} else {{
       audio.pause();
@@ -957,11 +1040,58 @@ def get_active_library() -> Dict[str, List[Dict]]:
     return core.load_user_library(BASE_DIR)
 
 
+def _sync_library_to_url(lib: Dict[str, List[Dict]]) -> None:
+    if not IS_CLOUD or not hasattr(core, "encode_library_to_url_param"):
+        return
+    token, truncated = core.encode_library_to_url_param(lib)
+    st.session_state["url_sync_truncated"] = truncated
+    _set_query_param("p", token)
+
+
+def maybe_restore_library_from_url(lang: str) -> None:
+    if not IS_CLOUD or st.session_state.get("url_sync_initialized"):
+        return
+    st.session_state["url_sync_initialized"] = True
+    token = _get_query_param("p")
+    if not token or not hasattr(core, "decode_url_param_to_ids"):
+        return
+    cur = get_active_library()
+    if any(cur.get(k) for k in ("online_refs", "online_contrast", "dismissed")):
+        return
+    buckets = core.decode_url_param_to_ids(token)
+    total_ids = len(buckets["online_refs"]) + len(buckets["online_contrast"]) + len(buckets["dismissed"])
+    if total_ids == 0:
+        return
+    prog_box = st.empty()
+    bar = prog_box.progress(0.0, text="Restoring profile from URL...")
+
+    def _cb(frac: float, msg: str) -> None:
+        bar.progress(min(1.0, max(0.0, frac)), text=f"Restoring: {msg}")
+
+    restored_lib, active_n = core.resolve_online_ids_to_library(buckets, progress_cb=_cb)
+    prog_box.empty()
+    st.session_state["cloud_library"] = restored_lib
+    if active_n > 0:
+        st.toast(t("url_restored_ok", lang).format(n=active_n))
+
+
 def save_active_library(lib: Dict[str, List[Dict]]) -> None:
     if IS_CLOUD:
         st.session_state["cloud_library"] = lib
+        _sync_library_to_url(lib)
     else:
         core.save_user_library(BASE_DIR, lib)
+
+
+def _auto_refresh_disc_if_stale(results: List[Dict]) -> None:
+    if not results or not hasattr(core, "refresh_deezer_previews"):
+        return
+    if not any(r.get("mode") == "online" for r in results):
+        return
+    fetched_at = float(st.session_state.get("disc_fetched_at", 0.0))
+    if fetched_at > 0 and (time.time() - fetched_at) >= PREVIEW_TTL_SEC:
+        core.refresh_deezer_previews(results, max_items=15)
+        st.session_state["disc_fetched_at"] = time.time()
 
 
 def add_to_active_library(bucket: str, item: Dict) -> bool:
@@ -1043,7 +1173,7 @@ def _configure_cjk_matplotlib() -> None:
     plt.rcParams["axes.unicode_minus"] = False
 
 
-def render_taste_map(engine: core.EchoTasteEngine, lang: str, overlay_demo: Optional[Dict] = None) -> None:
+def render_taste_map(engine: core.EchoTasteEngine, lang: str, overlay_demo: Optional[Dict] = None, show_labels: bool = True) -> None:
     if len(engine.ref_tracks) < 3:
         return
 
@@ -1069,17 +1199,19 @@ def render_taste_map(engine: core.EchoTasteEngine, lang: str, overlay_demo: Opti
                 f"BPM: {engine.ref_tracks[i]['est_bpm']:.1f}"
                 for i in idxs
             ]
-            fig.add_trace(go.Scatter(
+            trace_kw: Dict[str, Any] = dict(
                 x=pts[:, 0], y=pts[:, 1],
-                mode="markers+text",
-                text=[n[:16] for n in names],
-                textposition=text_positions,
-                textfont=dict(size=10),
-                marker=dict(size=11, color=c, line=dict(width=1.2, color="white")),
+                mode="markers+text" if show_labels else "markers",
+                marker=dict(size=11 if show_labels else 12, color=c, line=dict(width=1.2, color="white")),
                 name=f"Type {arch['id']}: {_pick_lang(arch['names'], lang)} ({arch['count']})",
                 hovertext=hover,
                 hoverinfo="text",
-            ))
+            )
+            if show_labels:
+                trace_kw["text"] = [n[:16] for n in names]
+                trace_kw["textposition"] = text_positions
+                trace_kw["textfont"] = dict(size=10)
+            fig.add_trace(go.Scatter(**trace_kw))
 
         if overlay_demo is not None:
             px, py = overlay_demo["pca_coord"]
@@ -1108,8 +1240,9 @@ def render_taste_map(engine: core.EchoTasteEngine, lang: str, overlay_demo: Opti
             idxs = arch["member_indices"]
             pts = engine.ref_track_pca_coords[idxs]
             ax.scatter(pts[:, 0], pts[:, 1], s=70, color=c, label=f"Type {arch['id']}: {_pick_lang(arch['names'], lang)}")
-            for i in idxs:
-                ax.annotate(engine.ref_tracks[i]["name"][:14], (engine.ref_track_pca_coords[i, 0], engine.ref_track_pca_coords[i, 1]), fontsize=8)
+            if show_labels:
+                for i in idxs:
+                    ax.annotate(engine.ref_tracks[i]["name"][:14], (engine.ref_track_pca_coords[i, 0], engine.ref_track_pca_coords[i, 1]), fontsize=8)
         ax.set_xlabel(x_title)
         ax.set_ylabel(y_title)
         ax.legend(fontsize=8)
@@ -1250,14 +1383,15 @@ def main() -> None:
         st.caption(t("page_sub", lang))
         if IS_CLOUD:
             st.caption(t("cloud_badge", lang))
-        if getattr(core, "CORE_VERSION", "old") != "3.7":
-            st.warning("⚠️ `echotaste_core.py` is outdated. Please upload the matching v3.7 `echotaste_core.py` too.")
+        if getattr(core, "CORE_VERSION", "old") != "3.8":
+            st.warning("⚠️ `echotaste_core.py` is outdated. Please upload the matching v3.8 `echotaste_core.py` too.")
         st.divider()
 
         if st.button(t("refresh_btn", lang), **BTN_STRETCH):
             get_or_load_engine(force_reload=True, fast_refit=False)
             st.rerun()
 
+    maybe_restore_library_from_url(lang)
     engine = get_or_load_engine(force_reload=False, fast_refit=False)
 
     with st.sidebar:
@@ -1295,6 +1429,8 @@ def main() -> None:
                     st.rerun()
                 except Exception:
                     st.error(t("backup_err", lang))
+            if IS_CLOUD and st.session_state.get("url_sync_truncated"):
+                st.caption(t("url_sync_trunc_note", lang))
 
         st.divider()
         st.info(t("sidebar_tip", lang))
@@ -1342,8 +1478,18 @@ def main() -> None:
             if submitted and q.strip():
                 with st.spinner("Searching..."):
                     st.session_state["online_search_results"] = core.search_deezer_tracks(q.strip(), limit=8)
+                    st.session_state["search_fetched_at"] = time.time()
 
             search_res = st.session_state.get("online_search_results", [])
+            search_age = time.time() - float(st.session_state.get("search_fetched_at", time.time()))
+            if search_res and search_age >= PREVIEW_TTL_SEC and hasattr(core, "refresh_deezer_previews"):
+                if st.button(t("btn_refresh_previews", lang), key="refresh_search_previews"):
+                    with st.spinner("Refreshing preview links..."):
+                        n_sr = core.refresh_deezer_previews(search_res, max_items=len(search_res))
+                        st.session_state["search_fetched_at"] = time.time()
+                    st.toast(t("preview_refreshed_ok", lang).format(n=n_sr))
+                    st.rerun()
+
             ref_ids_now = {str(tr["id"]) for tr in engine.ref_tracks if tr["source"] == "online"}
             con_ids_now = {str(tr["id"]) for tr in engine.contrast_tracks if tr["source"] == "online"}
 
@@ -1356,7 +1502,10 @@ def main() -> None:
                     status_tag = f"  `{t('badge_contrast', lang)}`"
                 r1.markdown(f"**{item['artist']}** — {item['title']}{status_tag}")
                 if item.get("preview"):
-                    render_custom_audio_player(r2, item["preview"], f"search_{item['id']}")
+                    render_custom_audio_player(
+                        r2, item["preview"], f"search_{item['id']}",
+                        expired_msg=t("preview_expired_inline", lang),
+                    )
                 if r3.button(t("btn_like", lang), key=f"s_like_{item['id']}", **BTN_STRETCH):
                     if add_to_active_library("online_refs", item):
                         st.session_state["online_search_results"] = [x for x in search_res if x["id"] != item["id"]]
@@ -1414,7 +1563,9 @@ def main() -> None:
                 st.markdown(t("map_help_intro", lang))
                 for ax_m in engine.pca_axis_meta:
                     st.markdown(f"- {_pick_lang(ax_m['details'], lang)}")
-            render_taste_map(engine, lang)
+            toggle_fn = getattr(st, "toggle", st.checkbox)
+            show_map_labels = toggle_fn(t("map_show_labels", lang), value=True, key="map_show_labels_toggle")
+            render_taste_map(engine, lang, show_labels=show_map_labels)
 
             with st.expander(t("lib_manage", lang)):
                 lib = get_active_library()
@@ -1566,6 +1717,7 @@ def main() -> None:
                         st.session_state["disc_results"] = results
                         st.session_state["disc_target_arch_id"] = target_arch_id
                         st.session_state["disc_ran_once"] = True
+                        st.session_state["disc_fetched_at"] = time.time()
             else:
                 with st.form("local_disc_form", border=False):
                     lc1, lc2, lc3 = st.columns([3.2, 1.2, 1.4])
@@ -1634,13 +1786,31 @@ def main() -> None:
                             st.session_state["disc_target_arch_id"] = target_arch_id
                             st.session_state["disc_ran_once"] = True
 
-            # Render Discovery Queue (Fast Live Re-Ranking + Undo + Persistent Dismiss)
+            # Render Discovery Queue (Fast Live Re-Ranking + Auto/Manual Preview Refresh + Undo)
             results = st.session_state.get("disc_results", [])
             has_undo = "undo_snapshot" in st.session_state
             if results or has_undo:
                 st.divider()
-                rh1, rh_undo, rh2 = st.columns([2.6, 1.3, 1.3])
+                has_online_res = any(r.get("mode") == "online" for r in results)
+                disc_age = time.time() - float(st.session_state.get("disc_fetched_at", time.time()))
+                if has_online_res and disc_age >= PREVIEW_TTL_SEC:
+                    st.warning(t("preview_stale_warn", lang))
+
+                if has_online_res:
+                    rh1, rh_ref, rh_undo, rh2 = st.columns([2.2, 1.25, 1.15, 1.15])
+                else:
+                    rh1, rh_undo, rh2 = st.columns([2.6, 1.3, 1.3])
+                    rh_ref = None
+
                 rh1.subheader(f"✨ {t('results_header', lang)} ({len(results)})")
+                if rh_ref is not None and hasattr(core, "refresh_deezer_previews"):
+                    if rh_ref.button(t("btn_refresh_previews", lang), key="refresh_disc_previews", **BTN_STRETCH):
+                        with st.spinner("Refreshing preview links..."):
+                            n_ref = core.refresh_deezer_previews(results, max_items=15)
+                            st.session_state["disc_fetched_at"] = time.time()
+                        st.toast(t("preview_refreshed_ok", lang).format(n=n_ref))
+                        st.rerun()
+
                 if has_undo and rh_undo.button(t("btn_undo", lang), **BTN_STRETCH):
                     apply_undo(lang)
                     st.rerun()
@@ -1700,7 +1870,10 @@ def main() -> None:
 
                             if r["mode"] == "online":
                                 if r.get("preview"):
-                                    render_custom_audio_player(col_play, r["preview"], f"disc_{r['id']}")
+                                    render_custom_audio_player(
+                                        col_play, r["preview"], f"disc_{r['id']}",
+                                        expired_msg=t("preview_expired_inline", lang),
+                                    )
                                 if r.get("link"):
                                     col_play.markdown(f"[{t('open_link', lang)}]({r['link']})")
                             else:
@@ -1729,11 +1902,13 @@ def main() -> None:
                                 add_to_active_library(b_like, fb_item)
                                 remove_from_discovery_queue(r["id"])
                                 new_eng = get_or_load_engine(force_reload=True, fast_refit=True)
-                                st.session_state["disc_results"] = new_eng.rescore_discovery_results(
+                                updated_res = new_eng.rescore_discovery_results(
                                     st.session_state.get("disc_results", []),
                                     CACHE_DIR, target_archetype_id=active_target_id, lang=lang,
                                     mem_cache=get_mem_cache(),
                                 )
+                                _auto_refresh_disc_if_stale(updated_res)
+                                st.session_state["disc_results"] = updated_res
                                 st.toast(t("added_like", lang))
                                 st.rerun()
                             if fb2.button(t("btn_contrast", lang), key=f"d_con_{r['id']}", **BTN_STRETCH):
@@ -1741,11 +1916,13 @@ def main() -> None:
                                 add_to_active_library(b_con, fb_item)
                                 remove_from_discovery_queue(r["id"])
                                 new_eng = get_or_load_engine(force_reload=True, fast_refit=True)
-                                st.session_state["disc_results"] = new_eng.rescore_discovery_results(
+                                updated_res = new_eng.rescore_discovery_results(
                                     st.session_state.get("disc_results", []),
                                     CACHE_DIR, target_archetype_id=active_target_id, lang=lang,
                                     mem_cache=get_mem_cache(),
                                 )
+                                _auto_refresh_disc_if_stale(updated_res)
+                                st.session_state["disc_results"] = updated_res
                                 st.toast(t("added_con", lang))
                                 st.rerun()
                             if col_fb.button(t("btn_skip", lang), key=f"d_skip_{r['id']}", **BTN_STRETCH):
@@ -1754,6 +1931,7 @@ def main() -> None:
                                     "id": r["id"], "artist": r["artist"], "title": r["title"],
                                 })
                                 remove_from_discovery_queue(r["id"])
+                                _auto_refresh_disc_if_stale(st.session_state.get("disc_results", []))
                                 st.toast(t("skipped_msg", lang))
                                 st.rerun()
 

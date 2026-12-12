@@ -1,5 +1,5 @@
 """
-EchoTaste v3.7 — Core Audio Physics, Deep Mix/Arrangement Coach & Reservoir Engine (KO / EN / JA / ZH)
+EchoTaste v3.8 — Core Audio Physics, Deep Coach, URL Sync & Auto-Refresh Engine (KO / EN / JA / ZH)
 - Cache-compatible with v3.4 (v34_final / disc30_3pt_v34)
 - Improvements in v3.5:
   1) Globally optimal distinct PCA axis pairing (X and Y axes NEVER duplicate the same DNA trait)
@@ -11,6 +11,8 @@ EchoTaste v3.7 — Core Audio Physics, Deep Mix/Arrangement Coach & Reservoir En
      already-evaluated/skipped songs NEVER reappear in Discovery (including across JSON backups)
 """
 
+import base64
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import inspect
 import json
@@ -21,6 +23,7 @@ import time
 import urllib.parse
 import urllib.request
 import warnings
+import zlib
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Set, Tuple
 
@@ -55,8 +58,8 @@ AUDIO_EXTS = {".flac", ".wav", ".mp3", ".m4a", ".ogg"}
 CACHE_VERSION = "v34_final"
 DISC_3PT_CACHE_VER = "disc30_3pt_v34"
 DEEZER_BASE = "https://api.deezer.com"
-CORE_VERSION = "3.7"
-USER_AGENT = "EchoTaste-App/3.7"
+CORE_VERSION = "3.8"
+USER_AGENT = "EchoTaste-App/3.8"
 
 BANDS = [
     ("Sub", 20, 80),
@@ -1666,7 +1669,7 @@ def export_profile_json(lib: Dict[str, List[Dict]], engine: Optional["EchoTasteE
         ]
 
     payload = {
-        "echotaste_profile_version": "3.7",
+        "echotaste_profile_version": "3.8",
         "exported_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "online_refs": _clean_online(lib.get("online_refs", [])),
         "online_contrast": _clean_online(lib.get("online_contrast", [])),
@@ -1700,6 +1703,118 @@ def merge_imported_profile(
                 if bucket != "dismissed":
                     added += 1
     return target, added
+
+
+# ==============================================================================
+# Compact URL Query-Param Sync (Prevents F5 Data Loss in Cloud Mode)
+# ==============================================================================
+_B36_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyz"
+
+
+def _int_to_b36(n: int) -> str:
+    if n <= 0:
+        return "0"
+    chars = []
+    while n:
+        n, rem = divmod(n, 36)
+        chars.append(_B36_ALPHABET[rem])
+    return "".join(reversed(chars))
+
+
+def _b36_to_int(s: str) -> int:
+    return int(s, 36)
+
+
+def _extract_numeric_ids(items: List[Dict]) -> List[str]:
+    out: List[str] = []
+    seen: Set[str] = set()
+    for x in items:
+        tid = str(x.get("id", "")).strip()
+        if tid.isdigit() and tid not in seen:
+            seen.add(tid)
+            out.append(tid)
+    return out
+
+
+def _pack_id_buckets(r_ids: List[str], c_ids: List[str], d_ids: List[str]) -> str:
+    r_b36 = ",".join(_int_to_b36(int(i)) for i in r_ids)
+    c_b36 = ",".join(_int_to_b36(int(i)) for i in c_ids)
+    d_b36 = ",".join(_int_to_b36(int(i)) for i in d_ids)
+    raw = f"{r_b36}|{c_b36}|{d_b36}".encode("ascii")
+    comp = zlib.compress(raw, level=9)
+    return "1." + base64.urlsafe_b64encode(comp).decode("ascii").rstrip("=")
+
+
+def encode_library_to_url_param(
+    lib: Dict[str, List[Dict]], max_chars: int = 1800
+) -> Tuple[str, bool]:
+    """
+    Encode online_refs, online_contrast, and dismissed Deezer track IDs into a
+    compact URL-safe token. Prioritizes refs & contrasts if truncation is needed.
+    Returns (token, was_truncated).
+    """
+    r_ids = _extract_numeric_ids(lib.get("online_refs", []))
+    c_ids = _extract_numeric_ids(lib.get("online_contrast", []))
+    d_ids = _extract_numeric_ids(lib.get("dismissed", []))
+    if not (r_ids or c_ids or d_ids):
+        return "", False
+
+    tok = _pack_id_buckets(r_ids, c_ids, d_ids)
+    if len(tok) <= max_chars:
+        return tok, False
+
+    truncated = True
+    # Drop oldest dismissed IDs first
+    while d_ids and len(tok) > max_chars:
+        drop_n = max(1, len(d_ids) // 3)
+        d_ids = d_ids[drop_n:]
+        tok = _pack_id_buckets(r_ids, c_ids, d_ids)
+
+    # If still over budget, trim oldest contrasts then refs
+    while c_ids and len(tok) > max_chars:
+        drop_n = max(1, len(c_ids) // 4)
+        c_ids = c_ids[drop_n:]
+        tok = _pack_id_buckets(r_ids, c_ids, d_ids)
+
+    while r_ids and len(tok) > max_chars:
+        drop_n = max(1, len(r_ids) // 4)
+        r_ids = r_ids[drop_n:]
+        tok = _pack_id_buckets(r_ids, c_ids, d_ids)
+
+    return tok, truncated
+
+
+def decode_url_param_to_ids(token: str) -> Dict[str, List[str]]:
+    """Safely decode a compact URL token back into Deezer track ID lists."""
+    empty = {"online_refs": [], "online_contrast": [], "dismissed": []}
+    if not token or not isinstance(token, str):
+        return empty
+    tok = token.strip()
+    if not tok.startswith("1."):
+        return empty
+    b64 = tok[2:]
+    try:
+        pad = "=" * ((4 - len(b64) % 4) % 4)
+        raw = zlib.decompress(base64.urlsafe_b64decode(b64 + pad)).decode("ascii")
+        parts = raw.split("|")
+        if len(parts) != 3:
+            return empty
+        out = {}
+        for key, part in zip(("online_refs", "online_contrast", "dismissed"), parts):
+            ids: List[str] = []
+            seen: Set[str] = set()
+            for piece in part.split(","):
+                piece = piece.strip()
+                if not piece:
+                    continue
+                dec = str(_b36_to_int(piece))
+                if dec not in seen:
+                    seen.add(dec)
+                    ids.append(dec)
+            out[key] = ids
+        return out
+    except Exception:
+        return empty
 
 
 # ==============================================================================
@@ -2649,6 +2764,92 @@ def search_deezer_tracks(query: str, limit: int = 10) -> List[Dict]:
             "link": tr.get("link", ""),
         })
     return items
+
+
+def fetch_deezer_track_meta(track_id: str) -> Optional[Dict]:
+    """Fetch fresh metadata + non-expired 30s preview URL for a single Deezer track ID."""
+    tid = str(track_id).strip()
+    if not tid.isdigit():
+        return None
+    tr = deezer_get_json(f"/track/{tid}")
+    if not tr or not tr.get("id"):
+        return None
+    return {
+        "id": str(tr["id"]),
+        "artist": tr.get("artist", {}).get("name", ""),
+        "title": tr.get("title", ""),
+        "album": tr.get("album", {}).get("title", ""),
+        "cover": tr.get("album", {}).get("cover_small", ""),
+        "preview": tr.get("preview", ""),
+        "link": tr.get("link", ""),
+    }
+
+
+def refresh_deezer_previews(items: List[Dict], max_items: int = 20) -> int:
+    """
+    Refresh expired Deezer 30s preview MP3 URLs in place for up to `max_items` tracks
+    without altering scores, rankings, or user library state.
+    """
+    targets = [
+        it for it in items[:max_items]
+        if str(it.get("id", "")).isdigit() and it.get("mode", "online") == "online"
+    ]
+    if not targets:
+        return 0
+
+    def _fetch_one(it: Dict) -> Tuple[Dict, Optional[Dict]]:
+        return it, fetch_deezer_track_meta(str(it["id"]))
+
+    updated = 0
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        for it, fresh in pool.map(_fetch_one, targets):
+            if fresh and fresh.get("preview"):
+                it["preview"] = fresh["preview"]
+                if not it.get("link") and fresh.get("link"):
+                    it["link"] = fresh["link"]
+                if not it.get("artist") and fresh.get("artist"):
+                    it["artist"] = fresh["artist"]
+                if not it.get("title") and fresh.get("title"):
+                    it["title"] = fresh["title"]
+                updated += 1
+    return updated
+
+
+def resolve_online_ids_to_library(
+    id_buckets: Dict[str, List[str]],
+    progress_cb: Optional[Callable[[float, str], None]] = None,
+) -> Tuple[Dict[str, List[Dict]], int]:
+    """
+    Restore a Cloud library dictionary from URL-decoded Deezer track IDs.
+    Active favorites/contrasts fetch fresh metadata in parallel; dismissed IDs restore instantly.
+    """
+    lib = empty_library()
+    tasks: List[Tuple[str, str]] = []
+    for tid in id_buckets.get("online_refs", []):
+        tasks.append(("online_refs", str(tid)))
+    for tid in id_buckets.get("online_contrast", []):
+        tasks.append(("online_contrast", str(tid)))
+
+    total = len(tasks)
+    restored_active = 0
+    if total > 0:
+        def _resolve_one(pair: Tuple[str, str]) -> Tuple[str, str, Optional[Dict]]:
+            bkt, tid = pair
+            return bkt, tid, fetch_deezer_track_meta(tid)
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            for done_i, (bkt, tid, meta) in enumerate(pool.map(_resolve_one, tasks), 1):
+                if meta is not None:
+                    if add_item_to_library_dict(lib, bkt, meta):
+                        restored_active += 1
+                if progress_cb:
+                    lbl = f"{meta['artist']} - {meta['title']}" if meta else tid
+                    progress_cb(done_i / total, lbl)
+
+    for tid in id_buckets.get("dismissed", []):
+        add_item_to_library_dict(lib, "dismissed", {"id": str(tid), "artist": "", "title": ""})
+
+    return lib, restored_active
 
 
 def resolve_starter_preset(preset_key: str) -> List[Dict]:
