@@ -4,6 +4,7 @@
 
 > **A personal audio physics engine that maps your Sound DNA, discovers underground gems purely from waveforms (zero genre tags or listening-log bias), and coaches your demo mixes & arrangements.**
 
+[🚀 Launch Live Demo](https://echotaste.streamlit.app)
 ---
 
 ## ✨ Key Features (4-Tab Workspace)
