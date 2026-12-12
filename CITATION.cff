@@ -18,7 +18,7 @@ abstract: >-
   analysis, and low-end phase/mono compatibility checks.
 authors:
   - alias: "echo-dynamics"
-version: "4.2.0"
+version: "4.3.0"
 date-released: "2026-12-12"
 url: "https://echotaste.streamlit.app"
 repository-code: "https://github.com/echo-dynamics/echotaste"
