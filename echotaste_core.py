@@ -1,5 +1,5 @@
 """
-EchoTaste v3.9 — Core Audio Physics, Deep Coach, URL Sync & Auto-Level Engine (KO / EN / JA / ZH)
+EchoTaste v4.2 — Core Audio Physics, Deep Coach, Parallel Prefetch & Free Multi-Source (Deezer + iTunes + ListenBrainz) Engine (KO / EN / JA / ZH)
 - Cache-compatible with v3.4 (v34_final / disc30_3pt_v34)
 - Improvements in v3.5:
   1) Globally optimal distinct PCA axis pairing (X and Y axes NEVER duplicate the same DNA trait)
@@ -17,6 +17,7 @@ import hashlib
 import inspect
 import json
 import os
+import random
 import re
 import tempfile
 import time
@@ -25,7 +26,7 @@ import urllib.request
 import warnings
 import zlib
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 import librosa
 import numpy as np
@@ -58,8 +59,13 @@ AUDIO_EXTS = {".flac", ".wav", ".mp3", ".m4a", ".ogg"}
 CACHE_VERSION = "v34_final"
 DISC_3PT_CACHE_VER = "disc30_3pt_v34"
 DEEZER_BASE = "https://api.deezer.com"
-CORE_VERSION = "3.9"
-USER_AGENT = "EchoTaste-App/3.9"
+ITUNES_BASE = "https://itunes.apple.com"
+MUSICBRAINZ_BASE = "https://musicbrainz.org/ws/2"
+LISTENBRAINZ_API_BASE = "https://api.listenbrainz.org/1"
+LISTENBRAINZ_LABS_BASE = "https://labs.api.listenbrainz.org"
+LASTFM_BASE = "https://ws.audioscrobbler.com/2.0/"
+CORE_VERSION = "4.2"
+USER_AGENT = "EchoTaste/4.2 (https://github.com/echotaste)"
 
 BANDS = [
     ("Sub", 20, 80),
@@ -160,6 +166,19 @@ def track_fingerprint(artist: str, title: str) -> str:
     if not t:
         return ""
     return f"{a}::{t}" if a else t
+
+
+def is_itunes_track_id(track_id: str) -> bool:
+    s = str(track_id or "").strip()
+    return s.startswith("it_") and s[3:].isdigit()
+
+def youtube_search_url(artist: str, title: str = "") -> str:
+    """Build a direct YouTube search URL for one-click full-song listening in a new tab."""
+    q = f"{(artist or '').strip()} {(title or '').strip()}".strip()
+    if not q:
+        return "https://www.youtube.com"
+    return "https://www.youtube.com/results?" + urllib.parse.urlencode({"search_query": q})
+
 
 
 def parse_artist_from_local_path(path: Path) -> str:
@@ -1485,6 +1504,91 @@ def load_or_compute_30s_local_3pt(
     return data, False
 
 
+def analyze_uploaded_bytes(
+    raw_bytes: bytes,
+    filename: str,
+    tdrc: DualClockTDRC,
+    make_hard_negs: bool = True,
+) -> Tuple[Optional[Dict[str, np.ndarray]], Optional[np.ndarray], str, str]:
+    """
+    Analyze an uploaded user audio file in a temporary directory that is deleted immediately
+    after extracting numerical features. Returns (data, hard_neg_B, parsed_artist, clean_title).
+    """
+    suffix = Path(filename).suffix.lower() or ".wav"
+    if suffix not in AUDIO_EXTS:
+        suffix = ".wav"
+    stem = Path(filename).stem.strip()
+    parsed_artist = ""
+    title_raw = stem
+    if " - " in stem:
+        left, right = stem.split(" - ", 1)
+        left_s = left.strip()
+        right_s = right.strip()
+        if left_s and right_s and not left_s.isdigit():
+            parsed_artist = left_s
+            title_raw = right_s
+    clean_title = clean_track_title(title_raw)
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_p = Path(tmpdir) / f"upload{suffix}"
+        tmp_p.write_bytes(raw_bytes)
+        try:
+            y, orig_lufs = load_audio_stereo(tmp_p, max_sec=MAX_REF_SEC, return_lufs=True)
+            data = analyze_track_windowed(y, tdrc, skip_quiet=True)
+            data["orig_lufs"] = np.asarray([orig_lufs], dtype=np.float32)
+            hn_B = None
+            if make_hard_negs:
+                excerpt = extract_energetic_excerpt(y, sec=10.0)
+                hn_rows = []
+                for defect in DEFECT_NAMES:
+                    y_def = perturb_audio(excerpt, defect)
+                    res = analyze_track_windowed(y_def, tdrc, skip_quiet=False)
+                    hn_rows.append(res["B"])
+                hn_B = np.vstack(hn_rows).astype(np.float32)
+            return data, hn_B, parsed_artist, clean_title
+        except Exception:
+            return None, None, parsed_artist, clean_title
+
+
+def prefetch_preview_bytes(
+    candidates: List[Dict],
+    cache_dir: Path,
+    mem_cache: Optional[Dict] = None,
+    max_workers: int = 4,
+) -> Dict[str, bytes]:
+    """
+    Concurrently download uncached 30s preview audio bytes across worker threads
+    to cut online discovery wait times roughly in half.
+    """
+    to_fetch: List[Tuple[str, str]] = []
+    seen_ids: Set[str] = set()
+    for c in candidates:
+        tid = str(c.get("id", "")).strip()
+        url = str(c.get("preview", "")).strip()
+        if not tid or not url or tid in seen_ids:
+            continue
+        seen_ids.add(tid)
+        if mem_cache is not None and (f"dz_{tid}_0" in mem_cache or f"dz_{tid}_1" in mem_cache):
+            continue
+        if (cache_dir / f"disc30_dz34_{tid}.npz").exists() or (cache_dir / f"disc30_ref34_{tid}.npz").exists():
+            continue
+        to_fetch.append((tid, url))
+
+    if not to_fetch:
+        return {}
+
+    def _dl_one(pair: Tuple[str, str]) -> Tuple[str, bytes]:
+        tid, url = pair
+        return tid, _fetch_preview_bytes(url)
+
+    out: Dict[str, bytes] = {}
+    with ThreadPoolExecutor(max_workers=max(1, min(6, int(max_workers)))) as pool:
+        for tid, raw in pool.map(_dl_one, to_fetch):
+            if len(raw) >= 15_000:
+                out[tid] = raw
+    return out
+
+
 def load_or_compute_preview_track(
     track_id: str,
     preview_url: str,
@@ -1492,6 +1596,7 @@ def load_or_compute_preview_track(
     tdrc: DualClockTDRC,
     make_hard_negs: bool = False,
     mem_cache: Optional[Dict] = None,
+    prefetched_bytes: Optional[bytes] = None,
 ) -> Tuple[Optional[Dict[str, np.ndarray]], Optional[np.ndarray], bool]:
     mem_key = f"dz_{track_id}_{int(make_hard_negs)}"
     if mem_cache is not None and mem_key in mem_cache:
@@ -1519,21 +1624,35 @@ def load_or_compute_preview_track(
         return data, None, True
 
     url_to_try = preview_url
-    mp3_bytes = _fetch_preview_bytes(url_to_try) if url_to_try else b""
-    if len(mp3_bytes) < 15_000 and str(track_id).isdigit():
-        fresh = deezer_get_json(f"/track/{track_id}")
-        fresh_url = fresh.get("preview", "")
-        if fresh_url and fresh_url != url_to_try:
-            mp3_bytes = _fetch_preview_bytes(fresh_url)
+    if prefetched_bytes is not None and len(prefetched_bytes) >= 15_000:
+        audio_bytes = prefetched_bytes
+    else:
+        audio_bytes = _fetch_preview_bytes(url_to_try) if url_to_try else b""
+    if len(audio_bytes) < 15_000:
+        if is_itunes_track_id(track_id):
+            fresh_it = fetch_itunes_track_meta(str(track_id))
+            fresh_url = fresh_it.get("preview", "") if fresh_it else ""
+            if fresh_url and fresh_url != url_to_try:
+                url_to_try = fresh_url
+                audio_bytes = _fetch_preview_bytes(fresh_url)
+        elif str(track_id).isdigit():
+            fresh = deezer_get_json(f"/track/{track_id}")
+            fresh_url = fresh.get("preview", "")
+            if fresh_url and fresh_url != url_to_try:
+                url_to_try = fresh_url
+                audio_bytes = _fetch_preview_bytes(fresh_url)
 
-    if len(mp3_bytes) < 15_000:
+    if len(audio_bytes) < 15_000:
         return None, None, False
 
+    url_low = (url_to_try or "").lower()
+    ext = ".m4a" if (is_itunes_track_id(track_id) or ".m4a" in url_low or "mzstatic" in url_low) else ".mp3"
+
     with tempfile.TemporaryDirectory() as tmpdir:
-        tmp_mp3 = Path(tmpdir) / "preview.mp3"
-        tmp_mp3.write_bytes(mp3_bytes)
+        tmp_audio = Path(tmpdir) / f"preview{ext}"
+        tmp_audio.write_bytes(audio_bytes)
         try:
-            y, orig_lufs = load_audio_stereo(tmp_mp3, max_sec=30.0, return_lufs=True)
+            y, orig_lufs = load_audio_stereo(tmp_audio, max_sec=30.0, return_lufs=True)
             data = analyze_track_windowed(y, tdrc, skip_quiet=True)
             data["orig_lufs"] = np.asarray([orig_lufs], dtype=np.float32)
             hn_B = None
@@ -1703,6 +1822,30 @@ def collect_evaluated_sets(
     return ids, fps
 
 
+def collect_seen_artists(
+    lib: Dict[str, List[Dict]], engine: Optional["EchoTasteEngine"] = None
+) -> Set[str]:
+    """
+    Return normalized artist tokens already present in favorites, contrasts, or dismissed history.
+    Used by Discovery to prioritize fresh, unheard artists before revisiting familiar ones.
+    """
+    seen: Set[str] = set()
+    for bucket in ("online_refs", "online_contrast", "dismissed", "local_refs", "local_contrast"):
+        for x in lib.get(bucket, []):
+            tok = normalize_text_token(x.get("artist", ""))
+            if tok:
+                seen.add(tok)
+    if engine is not None:
+        for tr in engine.ref_tracks + engine.contrast_tracks:
+            art = tr.get("artist", "").strip()
+            if not art and " - " in tr.get("name", ""):
+                art = tr["name"].split(" - ", 1)[0].strip()
+            tok = normalize_text_token(art)
+            if tok:
+                seen.add(tok)
+    return seen
+
+
 def export_profile_json(lib: Dict[str, List[Dict]], engine: Optional["EchoTasteEngine"] = None) -> str:
     def _clean_online(items: List[Dict]) -> List[Dict]:
         return [
@@ -1716,7 +1859,7 @@ def export_profile_json(lib: Dict[str, List[Dict]], engine: Optional["EchoTasteE
         ]
 
     payload = {
-        "echotaste_profile_version": "3.9",
+        "echotaste_profile_version": "4.2",
         "exported_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "online_refs": _clean_online(lib.get("online_refs", [])),
         "online_contrast": _clean_online(lib.get("online_contrast", [])),
@@ -1772,37 +1915,45 @@ def _b36_to_int(s: str) -> int:
     return int(s, 36)
 
 
-def _extract_numeric_ids(items: List[Dict]) -> List[str]:
+def _extract_syncable_ids(items: List[Dict]) -> List[str]:
     out: List[str] = []
     seen: Set[str] = set()
     for x in items:
         tid = str(x.get("id", "")).strip()
-        if tid.isdigit() and tid not in seen:
+        if (tid.isdigit() or is_itunes_track_id(tid)) and tid not in seen:
             seen.add(tid)
             out.append(tid)
     return out
 
 
+def _encode_sync_token_id(tid: str) -> str:
+    if is_itunes_track_id(tid):
+        return "_" + _int_to_b36(int(tid[3:]))
+    return _int_to_b36(int(tid))
+
+
 def _pack_id_buckets(r_ids: List[str], c_ids: List[str], d_ids: List[str]) -> str:
-    r_b36 = ",".join(_int_to_b36(int(i)) for i in r_ids)
-    c_b36 = ",".join(_int_to_b36(int(i)) for i in c_ids)
-    d_b36 = ",".join(_int_to_b36(int(i)) for i in d_ids)
+    has_it = any(is_itunes_track_id(i) for i in (r_ids + c_ids + d_ids))
+    r_b36 = ",".join(_encode_sync_token_id(i) for i in r_ids)
+    c_b36 = ",".join(_encode_sync_token_id(i) for i in c_ids)
+    d_b36 = ",".join(_encode_sync_token_id(i) for i in d_ids)
     raw = f"{r_b36}|{c_b36}|{d_b36}".encode("ascii")
     comp = zlib.compress(raw, level=9)
-    return "1." + base64.urlsafe_b64encode(comp).decode("ascii").rstrip("=")
+    ver = "2." if has_it else "1."
+    return ver + base64.urlsafe_b64encode(comp).decode("ascii").rstrip("=")
 
 
 def encode_library_to_url_param(
     lib: Dict[str, List[Dict]], max_chars: int = 1800
 ) -> Tuple[str, bool]:
     """
-    Encode online_refs, online_contrast, and dismissed Deezer track IDs into a
+    Encode online_refs, online_contrast, and dismissed Deezer/iTunes track IDs into a
     compact URL-safe token. Prioritizes refs & contrasts if truncation is needed.
     Returns (token, was_truncated).
     """
-    r_ids = _extract_numeric_ids(lib.get("online_refs", []))
-    c_ids = _extract_numeric_ids(lib.get("online_contrast", []))
-    d_ids = _extract_numeric_ids(lib.get("dismissed", []))
+    r_ids = _extract_syncable_ids(lib.get("online_refs", []))
+    c_ids = _extract_syncable_ids(lib.get("online_contrast", []))
+    d_ids = _extract_syncable_ids(lib.get("dismissed", []))
     if not (r_ids or c_ids or d_ids):
         return "", False
 
@@ -1811,13 +1962,11 @@ def encode_library_to_url_param(
         return tok, False
 
     truncated = True
-    # Drop oldest dismissed IDs first
     while d_ids and len(tok) > max_chars:
         drop_n = max(1, len(d_ids) // 3)
         d_ids = d_ids[drop_n:]
         tok = _pack_id_buckets(r_ids, c_ids, d_ids)
 
-    # If still over budget, trim oldest contrasts then refs
     while c_ids and len(tok) > max_chars:
         drop_n = max(1, len(c_ids) // 4)
         c_ids = c_ids[drop_n:]
@@ -1832,12 +1981,12 @@ def encode_library_to_url_param(
 
 
 def decode_url_param_to_ids(token: str) -> Dict[str, List[str]]:
-    """Safely decode a compact URL token back into Deezer track ID lists."""
+    """Safely decode a compact URL token (v1 Deezer-only or v2 Deezer+iTunes) back into track ID lists."""
     empty = {"online_refs": [], "online_contrast": [], "dismissed": []}
     if not token or not isinstance(token, str):
         return empty
     tok = token.strip()
-    if not tok.startswith("1."):
+    if not (tok.startswith("1.") or tok.startswith("2.")):
         return empty
     b64 = tok[2:]
     try:
@@ -1854,7 +2003,10 @@ def decode_url_param_to_ids(token: str) -> Dict[str, List[str]]:
                 piece = piece.strip()
                 if not piece:
                     continue
-                dec = str(_b36_to_int(piece))
+                if piece.startswith("_"):
+                    dec = f"it_{_b36_to_int(piece[1:])}"
+                else:
+                    dec = str(_b36_to_int(piece))
                 if dec not in seen:
                     seen.add(dec)
                     ids.append(dec)
@@ -2007,6 +2159,7 @@ class EchoTasteEngine:
         mem_cache: Optional[Dict] = None,
         fast_refit: bool = False,
         prev_best_C: Optional[float] = None,
+        uploaded_tracks: Optional[Dict[str, List[Dict]]] = None,
         progress_cb: Optional[Callable[[float, str], None]] = None,
     ) -> Tuple[int, int]:
         ref_dir = base_dir / "references"
@@ -2031,9 +2184,14 @@ class EchoTasteEngine:
 
         online_refs = lib.get("online_refs", [])
         online_cons = lib.get("online_contrast", [])
+        up_refs = (uploaded_tracks or {}).get("refs", [])
+        up_cons = (uploaded_tracks or {}).get("contrast", [])
 
-        total_items = len(local_ref_paths) + len(online_refs) + len(local_con_paths) + len(online_cons)
-        if len(local_ref_paths) + len(online_refs) == 0:
+        total_items = (
+            len(local_ref_paths) + len(online_refs) + len(up_refs)
+            + len(local_con_paths) + len(online_cons) + len(up_cons)
+        )
+        if len(local_ref_paths) + len(online_refs) + len(up_refs) == 0:
             self.is_fitted = False
             self.ref_tracks = []
             self.contrast_tracks = []
@@ -2107,6 +2265,31 @@ class EchoTasteEngine:
                 link=item.get("link", ""),
             )
 
+        for item in up_refs:
+            step += 1
+            group_id += 1
+            data = item.get("data")
+            if data is None:
+                continue
+            label = item.get("name", "Uploaded Track")
+            if progress_cb:
+                progress_cb(step / max(total_items, 1), f"[Upload] {label}")
+            self._append_ref(
+                display_name=label,
+                raw_name=label,
+                artist=item.get("artist", ""),
+                source="upload",
+                ref_id=str(item.get("id", f"up_{group_id}")),
+                data=data,
+                hn_B=item.get("hard_neg_B"),
+                group_id=group_id,
+                ref_A_list=ref_A_list,
+                ref_B_list=ref_B_list,
+                ref_groups=ref_groups,
+                neg_B_list=neg_B_list,
+                neg_groups=neg_groups,
+            )
+
         c_gid = 10000
         for p in local_con_paths:
             step += 1
@@ -2152,6 +2335,26 @@ class EchoTasteEngine:
                 "source": "online",
                 "id": str(item["id"]),
                 "preview": item.get("preview", ""),
+                "link": item.get("link", ""),
+            })
+
+        for item in up_cons:
+            step += 1
+            c_gid += 1
+            data = item.get("data")
+            if data is None:
+                continue
+            label = item.get("name", "Uploaded Contrast")
+            if progress_cb:
+                progress_cb(step / max(total_items, 1), f"[Upload Contrast] {label}")
+            B_phys = data["B"][:, :self.phys_dim]
+            neg_B_list.append(B_phys)
+            neg_groups.append(np.full(len(B_phys), c_gid, dtype=int))
+            self.contrast_tracks.append({
+                "name": label,
+                "artist": item.get("artist", ""),
+                "source": "upload",
+                "id": str(item.get("id", f"upc_{c_gid}")),
             })
 
         if not self.ref_tracks:
@@ -2268,7 +2471,13 @@ class EchoTasteEngine:
             neg_B_list.append(hn_phys)
             neg_groups.append(np.full(len(hn_phys), group_id, dtype=int))
 
-    def suggest_seed_artists(self, target_archetype_id: Optional[int] = None, max_artists: int = 4) -> List[str]:
+    def suggest_seed_artists(
+        self,
+        target_archetype_id: Optional[int] = None,
+        max_artists: int = 4,
+        randomize: bool = False,
+        exclude_artists: Optional[Set[str]] = None,
+    ) -> List[str]:
         if not self.ref_tracks:
             return []
         if target_archetype_id is not None:
@@ -2286,6 +2495,19 @@ class EchoTasteEngine:
             k = art.lower()
             counts[k] = counts.get(k, 0) + 1
             display_case.setdefault(k, art)
+
+        if not counts:
+            return []
+
+        if randomize:
+            excl_norm = {a.strip().lower() for a in (exclude_artists or set()) if a.strip()}
+            all_keys = list(counts.keys())
+            fresh = [k for k in all_keys if k not in excl_norm]
+            rest = [k for k in all_keys if k in excl_norm]
+            random.shuffle(fresh)
+            random.shuffle(rest)
+            picked = (fresh + rest)[:max_artists]
+            return [display_case[k] for k in picked]
 
         ranked = sorted(counts.items(), key=lambda kv: kv[1], reverse=True)
         return [display_case[k] for k, _ in ranked[:max_artists]]
@@ -2792,11 +3014,63 @@ def is_junk_track(title: str, artist: str) -> bool:
     return bool(JUNK_PATTERN.search(f"{title} {artist}"))
 
 
+def _split_artist_title_query(query: str) -> Optional[Tuple[str, str]]:
+    """Detect explicit 'Artist - Title' (or '—', ' / ') queries for exact structured search."""
+    q = (query or "").strip()
+    for sep in (" - ", " — ", " – ", " / "):
+        if sep in q:
+            left, right = q.split(sep, 1)
+            a, t = left.strip(), right.strip()
+            if a and t:
+                return a, t
+    return None
+
+
+def _search_relevance_score(item: Dict, query: str, split_pair: Optional[Tuple[str, str]]) -> float:
+    """Rank search results ONLY for finding the exact song a user typed (never used in sonic scoring)."""
+    art_n = normalize_text_token(item.get("artist", ""))
+    tit_n = normalize_text_token(item.get("title", ""))
+    combined = f"{art_n} {tit_n}"
+    score = 0.0
+    if split_pair is not None:
+        qa = normalize_text_token(split_pair[0])
+        qt = normalize_text_token(split_pair[1])
+        if qa and qa == art_n:
+            score += 4.0
+        elif qa and (qa in art_n or art_n in qa):
+            score += 2.0
+        if qt and qt == tit_n:
+            score += 4.0
+        elif qt and (qt in tit_n or tit_n in qt):
+            score += 2.0
+    else:
+        q_norm = normalize_text_token(query)
+        if q_norm and (q_norm == tit_n or q_norm == art_n or q_norm == f"{art_n}{tit_n}"):
+            score += 5.0
+        tokens = [normalize_text_token(tok) for tok in re.split(r"[\s\-–—/]+", query) if normalize_text_token(tok)]
+        if tokens:
+            hits = sum(1 for tok in tokens if tok in combined)
+            score += 3.0 * (hits / len(tokens))
+    return score
+
+
 def search_deezer_tracks(query: str, limit: int = 10) -> List[Dict]:
-    res = deezer_get_json("/search/track", {"q": query, "limit": limit})
+    split_pair = _split_artist_title_query(query)
+    raw_tracks: List[Dict] = []
+    if split_pair is not None:
+        qa, qt = split_pair
+        res_exact = deezer_get_json("/search/track", {"q": f'artist:"{qa}" track:"{qt}"', "limit": limit})
+        raw_tracks.extend(res_exact.get("data", []))
+        if len(raw_tracks) < limit:
+            res_broad = deezer_get_json("/search/track", {"q": f"{qa} {qt}", "limit": limit})
+            raw_tracks.extend(res_broad.get("data", []))
+    else:
+        res = deezer_get_json("/search/track", {"q": query, "limit": limit})
+        raw_tracks.extend(res.get("data", []))
+
     items = []
     seen_fps: Set[str] = set()
-    for tr in res.get("data", []):
+    for tr in raw_tracks:
         if not tr.get("preview"):
             continue
         title = tr.get("title", "")
@@ -2810,6 +3084,7 @@ def search_deezer_tracks(query: str, limit: int = 10) -> List[Dict]:
             seen_fps.add(fp)
         items.append({
             "id": str(tr["id"]),
+            "provider": "deezer",
             "artist": artist,
             "title": title,
             "album": tr.get("album", {}).get("title", ""),
@@ -2817,6 +3092,8 @@ def search_deezer_tracks(query: str, limit: int = 10) -> List[Dict]:
             "preview": tr["preview"],
             "link": tr.get("link", ""),
         })
+        if len(items) >= limit:
+            break
     return items
 
 
@@ -2830,6 +3107,7 @@ def fetch_deezer_track_meta(track_id: str) -> Optional[Dict]:
         return None
     return {
         "id": str(tr["id"]),
+        "provider": "deezer",
         "artist": tr.get("artist", {}).get("name", ""),
         "title": tr.get("title", ""),
         "album": tr.get("album", {}).get("title", ""),
@@ -2874,31 +3152,50 @@ def resolve_online_ids_to_library(
     progress_cb: Optional[Callable[[float, str], None]] = None,
 ) -> Tuple[Dict[str, List[Dict]], int]:
     """
-    Restore a Cloud library dictionary from URL-decoded Deezer track IDs.
-    Active favorites/contrasts fetch fresh metadata in parallel; dismissed IDs restore instantly.
+    Restore a Cloud library dictionary from URL-decoded Deezer & iTunes track IDs.
+    Deezer IDs resolve in parallel; iTunes IDs resolve in batched /lookup calls; dismissed IDs restore instantly.
     """
     lib = empty_library()
-    tasks: List[Tuple[str, str]] = []
-    for tid in id_buckets.get("online_refs", []):
-        tasks.append(("online_refs", str(tid)))
-    for tid in id_buckets.get("online_contrast", []):
-        tasks.append(("online_contrast", str(tid)))
+    dz_tasks: List[Tuple[str, str]] = []
+    it_tasks: List[Tuple[str, str]] = []
+    for bkt in ("online_refs", "online_contrast"):
+        for tid in id_buckets.get(bkt, []):
+            s_tid = str(tid)
+            if is_itunes_track_id(s_tid):
+                it_tasks.append((bkt, s_tid))
+            elif s_tid.isdigit():
+                dz_tasks.append((bkt, s_tid))
 
-    total = len(tasks)
+    total = len(dz_tasks) + len(it_tasks)
+    done_cnt = 0
     restored_active = 0
-    if total > 0:
+
+    if it_tasks:
+        it_map = fetch_itunes_tracks_batch([tid for _, tid in it_tasks])
+        for bkt, tid in it_tasks:
+            done_cnt += 1
+            meta = it_map.get(tid)
+            if meta is not None:
+                if add_item_to_library_dict(lib, bkt, meta):
+                    restored_active += 1
+            if progress_cb and total > 0:
+                lbl = f"{meta['artist']} - {meta['title']}" if meta else tid
+                progress_cb(done_cnt / total, lbl)
+
+    if dz_tasks:
         def _resolve_one(pair: Tuple[str, str]) -> Tuple[str, str, Optional[Dict]]:
             bkt, tid = pair
             return bkt, tid, fetch_deezer_track_meta(tid)
 
         with ThreadPoolExecutor(max_workers=3) as pool:
-            for done_i, (bkt, tid, meta) in enumerate(pool.map(_resolve_one, tasks), 1):
+            for bkt, tid, meta in pool.map(_resolve_one, dz_tasks):
+                done_cnt += 1
                 if meta is not None:
                     if add_item_to_library_dict(lib, bkt, meta):
                         restored_active += 1
-                if progress_cb:
+                if progress_cb and total > 0:
                     lbl = f"{meta['artist']} - {meta['title']}" if meta else tid
-                    progress_cb(done_i / total, lbl)
+                    progress_cb(done_cnt / total, lbl)
 
     for tid in id_buckets.get("dismissed", []):
         add_item_to_library_dict(lib, "dismissed", {"id": str(tid), "artist": "", "title": ""})
@@ -2921,20 +3218,864 @@ def resolve_starter_preset(preset_key: str) -> List[Dict]:
     return found
 
 
-def gather_obscure_by_artists_balanced(
+
+# ==============================================================================
+# Multi-Source Discovery: Apple iTunes (Zero-Key 30s M4A) & Last.fm (Scene Graph)
+# NOTE: External metadata/graphs ONLY gather candidate audio previews.
+#       All scoring & ranking remains 100% pure audio waveform physics (Engine A & B).
+# ==============================================================================
+def itunes_get_json(endpoint: str, params: Optional[Dict] = None) -> Dict:
+    url = f"{ITUNES_BASE}{endpoint}"
+    if params:
+        url += "?" + urllib.parse.urlencode(params)
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(req, timeout=12) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except Exception:
+            if attempt == 0:
+                time.sleep(0.8)
+    return {}
+
+
+def _parse_itunes_track_item(tr: Dict) -> Optional[Dict]:
+    if tr.get("wrapperType") not in ("track", None):
+        return None
+    if tr.get("kind") and tr.get("kind") != "song":
+        return None
+    preview = tr.get("previewUrl", "")
+    tid = tr.get("trackId")
+    if not preview or not tid:
+        return None
+    title = tr.get("trackName", "")
+    artist = tr.get("artistName", "")
+    if is_junk_track(title, artist):
+        return None
+    return {
+        "id": f"it_{tid}",
+        "provider": "itunes",
+        "artist": artist,
+        "title": title,
+        "album": tr.get("collectionName", ""),
+        "cover": tr.get("artworkUrl60", ""),
+        "preview": preview,
+        "link": tr.get("trackViewUrl", ""),
+    }
+
+
+def search_itunes_tracks(query: str, limit: int = 10, country: str = "US") -> List[Dict]:
+    res = itunes_get_json(
+        "/search",
+        {"term": query, "media": "music", "entity": "song", "limit": min(50, max(1, limit)), "country": country},
+    )
+    items: List[Dict] = []
+    seen_fps: Set[str] = set()
+    for tr in res.get("results", []):
+        parsed = _parse_itunes_track_item(tr)
+        if not parsed:
+            continue
+        fp = track_fingerprint(parsed["artist"], parsed["title"])
+        if fp and fp in seen_fps:
+            continue
+        if fp:
+            seen_fps.add(fp)
+        items.append(parsed)
+        if len(items) >= limit:
+            break
+    return items
+
+
+def fetch_itunes_tracks_batch(track_ids: List[str]) -> Dict[str, Dict]:
+    """Batch-resolve up to 40 iTunes IDs per /lookup call to stay well within Apple rate limits."""
+    raw_nums = [str(tid)[3:] for tid in track_ids if is_itunes_track_id(tid)]
+    out: Dict[str, Dict] = {}
+    for start in range(0, len(raw_nums), 40):
+        chunk = raw_nums[start:start + 40]
+        if not chunk:
+            continue
+        res = itunes_get_json("/lookup", {"id": ",".join(chunk), "entity": "song"})
+        for tr in res.get("results", []):
+            parsed = _parse_itunes_track_item(tr)
+            if parsed:
+                out[parsed["id"]] = parsed
+        if start + 40 < len(raw_nums):
+            time.sleep(0.25)
+    return out
+
+
+def fetch_itunes_track_meta(track_id: str) -> Optional[Dict]:
+    if not is_itunes_track_id(track_id):
+        return None
+    return fetch_itunes_tracks_batch([track_id]).get(str(track_id))
+
+
+def search_online_tracks(query: str, limit: int = 10, source: str = "hybrid") -> List[Dict]:
+    """
+    Search tracks across Deezer, Apple iTunes (non-expiring 30s M4A), or Hybrid (both merged).
+    Deduplicates by normalized (artist, title) fingerprint so missing Deezer songs surface from iTunes.
+    """
+    if source == "deezer":
+        return search_deezer_tracks(query, limit=limit)
+    if source == "itunes":
+        return search_itunes_tracks(query, limit=limit)
+
+    dz_items: List[Dict] = []
+    it_items: List[Dict] = []
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_dz = pool.submit(search_deezer_tracks, query, limit)
+        f_it = pool.submit(search_itunes_tracks, query, limit)
+        try:
+            dz_items = f_dz.result()
+        except Exception:
+            dz_items = []
+        try:
+            it_items = f_it.result()
+        except Exception:
+            it_items = []
+
+    merged: List[Dict] = []
+    seen_fps: Set[str] = set()
+    # Interleave Deezer & iTunes so both catalogs surface cleanly in the top results
+    max_len = max(len(dz_items), len(it_items))
+    for i in range(max_len):
+        for bucket in (dz_items, it_items):
+            if i >= len(bucket):
+                continue
+            item = bucket[i]
+            fp = track_fingerprint(item.get("artist", ""), item.get("title", ""))
+            if fp and fp in seen_fps:
+                continue
+            if fp:
+                seen_fps.add(fp)
+            merged.append(item)
+            if len(merged) >= limit * 2:
+                break
+        if len(merged) >= limit * 2:
+            break
+
+    split_pair = _split_artist_title_query(query)
+    merged.sort(key=lambda it: _search_relevance_score(it, query, split_pair), reverse=True)
+    return merged[:limit]
+
+
+def _artists_match_strict(target_artist: str, cand_artist: str) -> bool:
+    t_norm = normalize_text_token(target_artist)
+    c_norm = normalize_text_token(cand_artist)
+    if not t_norm or not c_norm:
+        return False
+    return t_norm == c_norm
+
+
+def resolve_artist_tracks_itunes(artist_name: str, limit: int = 8) -> List[Dict]:
+    """Fetch 30s M4A previews for an exact artist match from Apple iTunes (no API key needed)."""
+    res = itunes_get_json(
+        "/search",
+        {"term": artist_name, "media": "music", "entity": "song", "attribute": "artistTerm", "limit": 20, "country": "US"},
+    )
+    items: List[Dict] = []
+    seen_fps: Set[str] = set()
+    for tr in res.get("results", []):
+        parsed = _parse_itunes_track_item(tr)
+        if not parsed:
+            continue
+        if not _artists_match_strict(artist_name, parsed["artist"]):
+            continue
+        fp = track_fingerprint(parsed["artist"], parsed["title"])
+        if fp and fp in seen_fps:
+            continue
+        if fp:
+            seen_fps.add(fp)
+        items.append(parsed)
+        if len(items) >= limit:
+            break
+    return items
+
+
+def resolve_artist_tracks_deezer(artist_name: str, limit: int = 12) -> Tuple[List[Dict], int]:
+    """Resolve an artist name on Deezer and return (tracks, nb_fan)."""
+    res = deezer_get_json("/search/artist", {"q": artist_name, "limit": 5})
+    matched = None
+    for a in res.get("data", []):
+        if _artists_match_strict(artist_name, a.get("name", "")):
+            matched = a
+            break
+    if matched is None:
+        return [], -1
+    aid = int(matched["id"])
+    aname = matched.get("name", artist_name)
+    fans = int(matched.get("nb_fan", -1))
+    top_res = deezer_get_json(f"/artist/{aid}/top", {"limit": limit})
+    tracks: List[Dict] = []
+    for tr in top_res.get("data", []):
+        if not tr.get("preview") or is_junk_track(tr.get("title", ""), aname):
+            continue
+        tracks.append({
+            "id": str(tr["id"]),
+            "provider": "deezer",
+            "artist": aname,
+            "title": tr.get("title", "Unknown"),
+            "album": tr.get("album", {}).get("title", ""),
+            "cover": tr.get("album", {}).get("cover_small", ""),
+            "fans": fans,
+            "rank": int(tr.get("rank", 0)),
+            "preview": tr["preview"],
+            "link": tr.get("link", ""),
+        })
+    return tracks, fans
+
+
+def lastfm_get_json(method: str, api_key: str, params: Optional[Dict] = None) -> Dict:
+    q = {"method": method, "api_key": api_key.strip(), "format": "json"}
+    if params:
+        q.update(params)
+    url = f"{LASTFM_BASE}?{urllib.parse.urlencode(q)}"
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(req, timeout=12) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except Exception:
+            if attempt == 0:
+                time.sleep(0.6)
+    return {}
+
+
+def _as_list(val) -> List:
+    if isinstance(val, list):
+        return val
+    if isinstance(val, dict):
+        return [val]
+    return []
+
+
+def _fetch_lastfm_listeners(artist_name: str, api_key: str) -> int:
+    res = lastfm_get_json("artist.getInfo", api_key, {"artist": artist_name, "autocorrect": 1})
+    try:
+        return int(res.get("artist", {}).get("stats", {}).get("listeners", -1))
+    except Exception:
+        return -1
+
+
+def _resolve_lastfm_candidates_audio(
+    selected_artists: List[Tuple[str, int]],
+    max_candidates: int,
+    max_per_artist: int,
+    randomize: bool,
+    prefer_audio: str,
+    exclude_ids: Set[str],
+    exclude_fps: Set[str],
+    status_cb: Optional[Callable[[str], None]] = None,
+    graph_source: str = "lastfm",
+) -> List[Dict]:
+    candidates: List[Dict] = []
+    seen_tids: Set[str] = set(exclude_ids)
+    seen_fps: Set[str] = set(exclude_fps)
+    per_art_cap = max(1, min(3, int(max_per_artist)))
+
+    for aname, listeners in selected_artists:
+        if len(candidates) >= max_candidates:
+            break
+        if status_cb:
+            status_cb(f"Resolving audio: {aname}...")
+
+        tracks: List[Dict] = []
+        audio_src = ""
+        if prefer_audio == "itunes_deezer":
+            tracks = resolve_artist_tracks_itunes(aname, limit=10)
+            audio_src = "itunes"
+            if not tracks:
+                tracks, _ = resolve_artist_tracks_deezer(aname, limit=12)
+                audio_src = "deezer"
+            time.sleep(0.22)  # Polite pacing for Apple iTunes rate limit
+        else:
+            tracks, _ = resolve_artist_tracks_deezer(aname, limit=12)
+            audio_src = "deezer"
+            if not tracks:
+                tracks = resolve_artist_tracks_itunes(aname, limit=10)
+                audio_src = "itunes"
+                time.sleep(0.22)
+            else:
+                time.sleep(0.09)
+
+        if not tracks:
+            continue
+        if randomize:
+            random.shuffle(tracks)
+
+        added_for_artist = 0
+        for tr in tracks:
+            tid = str(tr["id"])
+            title = tr.get("title", "Unknown")
+            art_disp = tr.get("artist", aname)
+            fp = track_fingerprint(art_disp, title)
+            t_only = normalize_text_token(title)
+            if tid in seen_tids or (fp and fp in seen_fps) or (t_only and t_only in seen_fps):
+                continue
+            seen_tids.add(tid)
+            if fp:
+                seen_fps.add(fp)
+            candidates.append({
+                "id": tid,
+                "provider": audio_src,
+                "graph_source": graph_source,
+                "artist": art_disp,
+                "title": title,
+                "album": tr.get("album", ""),
+                "cover": tr.get("cover", ""),
+                "fans": listeners,
+                "fans_kind": "listeners",
+                "rank": int(tr.get("rank", 0)),
+                "preview": tr["preview"],
+                "link": tr.get("link", ""),
+            })
+            added_for_artist += 1
+            if added_for_artist >= per_art_cap or len(candidates) >= max_candidates:
+                break
+
+    return candidates
+
+
+def gather_by_lastfm_similar(
     seed_artists: List[str],
-    min_fans: int = 250,
-    max_fans: int = 80000,
-    max_candidates: int = 30,
+    api_key: str,
+    min_listeners: int = 500,
+    max_listeners: Optional[int] = 300000,
+    max_candidates: int = 24,
+    max_per_artist: int = 2,
+    randomize: bool = True,
+    prefer_new_artists: bool = True,
+    prefer_audio: str = "deezer_itunes",
+    seen_artists: Optional[Set[str]] = None,
+    exclude_ids: Optional[Set[str]] = None,
+    exclude_fps: Optional[Set[str]] = None,
+    status_cb: Optional[Callable[[str], None]] = None,
+) -> Tuple[List[Dict], str]:
+    """
+    Use Last.fm's dense 2-hop artist.getSimilar graph + listener range ONLY to gather
+    candidate bands, then resolve 30s audio via Deezer/iTunes for 100% pure waveform scoring.
+    """
+    key = (api_key or "").strip()
+    if not key:
+        return [], "missing_key"
+
+    skip_ids = set(exclude_ids or set())
+    skip_fps = set(exclude_fps or set())
+    seen_art_norm = {normalize_text_token(a) for a in (seen_artists or set()) if normalize_text_token(a)}
+    min_l = max(0, int(min_listeners))
+    max_l = int(max_listeners) if max_listeners is not None else None
+    if max_l is not None and max_l < min_l:
+        min_l, max_l = max_l, min_l
+
+    seed_norm: Set[str] = {normalize_text_token(s) for s in seed_artists if normalize_text_token(s)}
+    discovered: Dict[str, str] = {}  # norm_name -> display_name
+
+    for name in seed_artists:
+        if status_cb:
+            status_cb(f"Last.fm graph: {name}...")
+        res1 = lastfm_get_json("artist.getSimilar", key, {"artist": name, "limit": 35, "autocorrect": 1})
+        if "error" in res1:
+            code = int(res1.get("error", 0))
+            if code in (10, 26, 29):
+                return [], f"api_error:{res1.get('message', 'Invalid Last.fm API key')}"
+            continue
+        hop1_raw = _as_list(res1.get("similarartists", {}).get("artist", []))
+        hop1_names: List[str] = []
+        for a in hop1_raw:
+            anm = str(a.get("name", "")).strip()
+            kn = normalize_text_token(anm)
+            if not kn or kn in seed_norm or is_junk_track("", anm):
+                continue
+            discovered.setdefault(kn, anm)
+            hop1_names.append(anm)
+        time.sleep(0.15)
+
+        if hop1_names:
+            if randomize:
+                random.shuffle(hop1_names)
+            for h1 in hop1_names[:4]:
+                res2 = lastfm_get_json("artist.getSimilar", key, {"artist": h1, "limit": 20, "autocorrect": 1})
+                for a in _as_list(res2.get("similarartists", {}).get("artist", [])):
+                    anm = str(a.get("name", "")).strip()
+                    kn = normalize_text_token(anm)
+                    if kn and kn not in seed_norm and not is_junk_track("", anm):
+                        discovered.setdefault(kn, anm)
+                time.sleep(0.12)
+
+    if not discovered:
+        return [], ""
+
+    pool_names = list(discovered.values())
+    if prefer_new_artists and seen_art_norm:
+        unseen = [n for n in pool_names if normalize_text_token(n) not in seen_art_norm]
+        seen_part = [n for n in pool_names if normalize_text_token(n) in seen_art_norm]
+        if randomize:
+            random.shuffle(unseen)
+            random.shuffle(seen_part)
+        pool_names = unseen + seen_part
+    elif randomize:
+        random.shuffle(pool_names)
+
+    # Query Last.fm listener counts on a bounded shortlist so API latency stays low (~2-4s)
+    shortlist = pool_names[:min(len(pool_names), max(max_candidates * 2, 34))]
+    if status_cb:
+        status_cb(f"Checking Last.fm listener range ({len(shortlist)} artists)...")
+
+    info_pairs: List[Tuple[str, int]] = []
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        for anm, lst in zip(shortlist, pool.map(lambda n: _fetch_lastfm_listeners(n, key), shortlist)):
+            info_pairs.append((anm, lst))
+
+    def _in_range(val: int, lo: int, hi: Optional[int]) -> bool:
+        if val < 0:
+            return lo == 0
+        return val >= lo and (hi is None or val <= hi)
+
+    selected = [(n, lst) for n, lst in info_pairs if _in_range(lst, min_l, max_l)]
+    if len(selected) < 4:
+        relax_lo = max(0, min_l // 4)
+        relax_hi = (max_l * 4 if max_l is not None else None)
+        selected = [(n, lst) for n, lst in info_pairs if _in_range(lst, relax_lo, relax_hi)]
+    if len(selected) < 3:
+        selected = info_pairs
+
+    if not randomize:
+        selected.sort(key=lambda x: x[1] if x[1] >= 0 else 10**9)
+
+    cands = _resolve_lastfm_candidates_audio(
+        selected, max_candidates=max_candidates, max_per_artist=max_per_artist,
+        randomize=randomize, prefer_audio=prefer_audio,
+        exclude_ids=skip_ids, exclude_fps=skip_fps, status_cb=status_cb,
+    )
+    return cands, ""
+
+
+def gather_by_lastfm_tags(
+    tags: List[str],
+    api_key: str,
+    min_listeners: int = 500,
+    max_listeners: Optional[int] = 300000,
+    max_candidates: int = 24,
+    max_per_artist: int = 2,
+    randomize: bool = True,
+    prefer_new_artists: bool = True,
+    prefer_audio: str = "deezer_itunes",
+    seen_artists: Optional[Set[str]] = None,
+    exclude_ids: Optional[Set[str]] = None,
+    exclude_fps: Optional[Set[str]] = None,
+    status_cb: Optional[Callable[[str], None]] = None,
+) -> Tuple[List[Dict], str]:
+    """
+    Use Last.fm tag.getTopArtists (including deeper pages 2-6 for underground scenes)
+    to gather candidate artists, then resolve 30s audio via Deezer/iTunes.
+    """
+    key = (api_key or "").strip()
+    if not key:
+        return [], "missing_key"
+
+    skip_ids = set(exclude_ids or set())
+    skip_fps = set(exclude_fps or set())
+    seen_art_norm = {normalize_text_token(a) for a in (seen_artists or set()) if normalize_text_token(a)}
+    min_l = max(0, int(min_listeners))
+    max_l = int(max_listeners) if max_listeners is not None else None
+    if max_l is not None and max_l < min_l:
+        min_l, max_l = max_l, min_l
+
+    discovered: Dict[str, str] = {}
+    for tg in tags:
+        if status_cb:
+            status_cb(f"Last.fm tag: {tg}...")
+        pages = sorted(random.sample([1, 2, 3, 4, 5, 6], k=2)) if randomize else [1, 2]
+        for pg in pages:
+            res = lastfm_get_json("tag.getTopArtists", key, {"tag": tg, "limit": 35, "page": pg})
+            if "error" in res:
+                code = int(res.get("error", 0))
+                if code in (10, 26, 29):
+                    return [], f"api_error:{res.get('message', 'Invalid Last.fm API key')}"
+                continue
+            for a in _as_list(res.get("topartists", {}).get("artist", [])):
+                anm = str(a.get("name", "")).strip()
+                kn = normalize_text_token(anm)
+                if kn and not is_junk_track("", anm):
+                    discovered.setdefault(kn, anm)
+            time.sleep(0.14)
+
+    if not discovered:
+        return [], ""
+
+    pool_names = list(discovered.values())
+    if prefer_new_artists and seen_art_norm:
+        unseen = [n for n in pool_names if normalize_text_token(n) not in seen_art_norm]
+        seen_part = [n for n in pool_names if normalize_text_token(n) in seen_art_norm]
+        if randomize:
+            random.shuffle(unseen)
+            random.shuffle(seen_part)
+        pool_names = unseen + seen_part
+    elif randomize:
+        random.shuffle(pool_names)
+
+    shortlist = pool_names[:min(len(pool_names), max(max_candidates * 2, 34))]
+    info_pairs: List[Tuple[str, int]] = []
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        for anm, lst in zip(shortlist, pool.map(lambda n: _fetch_lastfm_listeners(n, key), shortlist)):
+            info_pairs.append((anm, lst))
+
+    def _in_range(val: int, lo: int, hi: Optional[int]) -> bool:
+        if val < 0:
+            return lo == 0
+        return val >= lo and (hi is None or val <= hi)
+
+    selected = [(n, lst) for n, lst in info_pairs if _in_range(lst, min_l, max_l)]
+    if len(selected) < 4:
+        selected = info_pairs
+
+    cands = _resolve_lastfm_candidates_audio(
+        selected, max_candidates=max_candidates, max_per_artist=max_per_artist,
+        randomize=randomize, prefer_audio=prefer_audio,
+        exclude_ids=skip_ids, exclude_fps=skip_fps, status_cb=status_cb,
+    )
+    return cands, ""
+
+
+
+# ==============================================================================
+# Free Zero-Key Scene Graph: ListenBrainz + MusicBrainz (Open-Source Alternative)
+# NOTE: Used ONLY to discover candidate artist names & listener counts.
+#       Final match scores & rankings remain 100% pure audio waveform physics.
+# ==============================================================================
+LB_SIMILAR_ALGO = "session_based_days_7500_session_300_contribution_5_threshold_10_limit_100_filter_True_skip_30"
+
+
+def musicbrainz_get_json(endpoint: str, params: Optional[Dict] = None) -> Dict:
+    q = dict(params or {})
+    q["fmt"] = "json"
+    url = f"{MUSICBRAINZ_BASE}{endpoint}?{urllib.parse.urlencode(q)}"
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(req, timeout=12) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except Exception:
+            if attempt == 0:
+                time.sleep(1.0)
+    return {}
+
+
+def listenbrainz_post_json(url: str, payload) -> Any:
+    body = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={"User-Agent": USER_AGENT, "Content-Type": "application/json", "Accept": "application/json"},
+        method="POST",
+    )
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(req, timeout=14) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except Exception:
+            if attempt == 0:
+                time.sleep(0.8)
+    return []
+
+
+def resolve_musicbrainz_artist(artist_name: str) -> Optional[Dict]:
+    """Look up an artist's MusicBrainz MBID and top genre/scene tags (free, no key)."""
+    res = musicbrainz_get_json("/artist", {"query": f'artist:"{artist_name}"', "limit": 5})
+    artists = res.get("artists", [])
+    if not artists:
+        res = musicbrainz_get_json("/artist", {"query": artist_name, "limit": 5})
+        artists = res.get("artists", [])
+    if not artists:
+        return None
+    chosen = artists[0]
+    for a in artists:
+        if _artists_match_strict(artist_name, a.get("name", "")):
+            chosen = a
+            break
+    tags = [
+        str(tg.get("name", "")).strip()
+        for tg in sorted(chosen.get("tags", []), key=lambda x: int(x.get("count", 0)), reverse=True)
+        if str(tg.get("name", "")).strip()
+    ]
+    return {"mbid": str(chosen.get("id", "")), "name": str(chosen.get("name", artist_name)), "tags": tags[:4]}
+
+
+def fetch_listenbrainz_similar_artists(mbid: str, limit: int = 40) -> List[Dict]:
+    """Query ListenBrainz Labs collaborative scene-graph for similar artist MBIDs & names (free, no key)."""
+    if not mbid:
+        return []
+    url = f"{LISTENBRAINZ_LABS_BASE}/similar-artists/json"
+    res = listenbrainz_post_json(url, [{"artist_mbids": [mbid], "algorithm": LB_SIMILAR_ALGO}])
+    if not isinstance(res, list):
+        return []
+    out: List[Dict] = []
+    seen: Set[str] = set()
+    for row in res:
+        if not isinstance(row, dict):
+            continue
+        rmbid = str(row.get("artist_mbid", "")).strip()
+        rname = str(row.get("name", "")).strip()
+        if not rname or rmbid == mbid or rmbid in seen or is_junk_track("", rname):
+            continue
+        seen.add(rmbid or rname.lower())
+        out.append({"mbid": rmbid, "name": rname, "score": float(row.get("score", 0.0) or 0.0)})
+        if len(out) >= limit:
+            break
+    return out
+
+
+def fetch_listenbrainz_popularity_batch(mbids: List[str]) -> Dict[str, int]:
+    """Batch-fetch ListenBrainz total listener counts (total_user_count) for up to 100 artist MBIDs."""
+    valid = [m for m in dict.fromkeys(mbids) if m]
+    if not valid:
+        return {}
+    url = f"{LISTENBRAINZ_API_BASE}/popularity/artist"
+    out: Dict[str, int] = {}
+    for start in range(0, len(valid), 50):
+        chunk = valid[start:start + 50]
+        res = listenbrainz_post_json(url, {"artist_mbids": chunk})
+        if isinstance(res, list):
+            for row in res:
+                if isinstance(row, dict) and row.get("artist_mbid"):
+                    cnt = row.get("total_user_count")
+                    if cnt is not None:
+                        out[str(row["artist_mbid"])] = int(cnt)
+    return out
+
+
+def gather_by_listenbrainz_similar(
+    seed_artists: List[str],
+    min_listeners: int = 100,
+    max_listeners: Optional[int] = 50000,
+    max_candidates: int = 16,
+    max_per_artist: int = 2,
+    randomize: bool = True,
+    prefer_new_artists: bool = True,
+    prefer_audio: str = "deezer_itunes",
+    seen_artists: Optional[Set[str]] = None,
     exclude_ids: Optional[Set[str]] = None,
     exclude_fps: Optional[Set[str]] = None,
     status_cb: Optional[Callable[[str], None]] = None,
 ) -> List[Dict]:
+    """
+    100% Free, Zero-Key ListenBrainz + MusicBrainz 2-hop similar artist graph + listener filtering,
+    with Deezer/iTunes 30s audio resolution for pure waveform scoring.
+    """
     skip_ids = set(exclude_ids or set())
     skip_fps = set(exclude_fps or set())
+    seen_art_norm = {normalize_text_token(a) for a in (seen_artists or set()) if normalize_text_token(a)}
+    min_l = max(0, int(min_listeners))
+    max_l = int(max_listeners) if max_listeners is not None else None
+    if max_l is not None and max_l < min_l:
+        min_l, max_l = max_l, min_l
+
+    seed_norm: Set[str] = {normalize_text_token(s) for s in seed_artists if normalize_text_token(s)}
+    discovered: Dict[str, Dict] = {}  # norm_name -> {"name": ..., "mbid": ...}
+
+    for name in seed_artists:
+        if status_cb:
+            status_cb(f"ListenBrainz / MusicBrainz: {name}...")
+        seed_info = resolve_musicbrainz_artist(name)
+        time.sleep(0.55)  # Polite MusicBrainz pacing
+        if not seed_info or not seed_info.get("mbid"):
+            continue
+        seed_mbid = seed_info["mbid"]
+        hop1 = fetch_listenbrainz_similar_artists(seed_mbid, limit=35)
+        for a in hop1:
+            kn = normalize_text_token(a["name"])
+            if kn and kn not in seed_norm:
+                discovered.setdefault(kn, {"name": a["name"], "mbid": a["mbid"]})
+
+        # 2-hop expansion via 3 random/top hop-1 neighbors for deeper underground reach
+        if hop1:
+            h1_pool = list(hop1)
+            if randomize:
+                random.shuffle(h1_pool)
+            for h1 in h1_pool[:3]:
+                if not h1.get("mbid"):
+                    continue
+                hop2 = fetch_listenbrainz_similar_artists(h1["mbid"], limit=20)
+                for a in hop2:
+                    kn = normalize_text_token(a["name"])
+                    if kn and kn not in seed_norm:
+                        discovered.setdefault(kn, {"name": a["name"], "mbid": a["mbid"]})
+                time.sleep(0.15)
+        elif seed_info.get("tags"):
+            # Graceful fallback to MusicBrainz tag neighbors if Labs similar-artists has no entry
+            top_tag = seed_info["tags"][0]
+            offset = random.choice([0, 25, 50, 75]) if randomize else 0
+            tb = musicbrainz_get_json("/artist", {"query": f'tag:"{top_tag}"', "limit": 30, "offset": offset})
+            for a in tb.get("artists", []):
+                anm = str(a.get("name", "")).strip()
+                kn = normalize_text_token(anm)
+                if kn and kn not in seed_norm and not is_junk_track("", anm):
+                    discovered.setdefault(kn, {"name": anm, "mbid": str(a.get("id", ""))})
+            time.sleep(0.55)
+
+    if not discovered:
+        return []
+
+    pool_items = list(discovered.values())
+    if prefer_new_artists and seen_art_norm:
+        unseen = [x for x in pool_items if normalize_text_token(x["name"]) not in seen_art_norm]
+        seen_part = [x for x in pool_items if normalize_text_token(x["name"]) in seen_art_norm]
+        if randomize:
+            random.shuffle(unseen)
+            random.shuffle(seen_part)
+        pool_items = unseen + seen_part
+    elif randomize:
+        random.shuffle(pool_items)
+
+    shortlist = pool_items[:min(len(pool_items), max(max_candidates * 3, 45))]
+    if status_cb:
+        status_cb(f"Checking ListenBrainz listener counts ({len(shortlist)} artists)...")
+    pop_map = fetch_listenbrainz_popularity_batch([x["mbid"] for x in shortlist if x.get("mbid")])
+
+    info_pairs: List[Tuple[str, int]] = [
+        (x["name"], int(pop_map.get(x["mbid"], -1))) for x in shortlist
+    ]
+
+    def _in_range(val: int, lo: int, hi: Optional[int]) -> bool:
+        if val < 0:
+            return lo == 0
+        return val >= lo and (hi is None or val <= hi)
+
+    selected = [(n, lst) for n, lst in info_pairs if _in_range(lst, min_l, max_l)]
+    if len(selected) < 4:
+        relax_lo = max(0, min_l // 4)
+        relax_hi = (max_l * 4 if max_l is not None else None)
+        selected = [(n, lst) for n, lst in info_pairs if _in_range(lst, relax_lo, relax_hi)]
+    if len(selected) < 3:
+        selected = info_pairs
+
+    if not randomize:
+        selected.sort(key=lambda x: x[1] if x[1] >= 0 else 10**9)
+
+    return _resolve_lastfm_candidates_audio(
+        selected,
+        max_candidates=max_candidates,
+        max_per_artist=max_per_artist,
+        randomize=randomize,
+        prefer_audio=prefer_audio,
+        exclude_ids=skip_ids,
+        exclude_fps=skip_fps,
+        status_cb=status_cb,
+        graph_source="listenbrainz",
+    )
+
+
+def gather_by_listenbrainz_tags(
+    tags: List[str],
+    min_listeners: int = 100,
+    max_listeners: Optional[int] = 50000,
+    max_candidates: int = 16,
+    max_per_artist: int = 2,
+    randomize: bool = True,
+    prefer_new_artists: bool = True,
+    prefer_audio: str = "deezer_itunes",
+    seen_artists: Optional[Set[str]] = None,
+    exclude_ids: Optional[Set[str]] = None,
+    exclude_fps: Optional[Set[str]] = None,
+    status_cb: Optional[Callable[[str], None]] = None,
+) -> List[Dict]:
+    """
+    100% Free, Zero-Key MusicBrainz tag artist discovery + ListenBrainz listener range,
+    with Deezer/iTunes 30s audio resolution for pure waveform scoring.
+    """
+    skip_ids = set(exclude_ids or set())
+    skip_fps = set(exclude_fps or set())
+    seen_art_norm = {normalize_text_token(a) for a in (seen_artists or set()) if normalize_text_token(a)}
+    min_l = max(0, int(min_listeners))
+    max_l = int(max_listeners) if max_listeners is not None else None
+    if max_l is not None and max_l < min_l:
+        min_l, max_l = max_l, min_l
+
+    discovered: Dict[str, Dict] = {}
+    for tg in tags:
+        if status_cb:
+            status_cb(f"MusicBrainz tag: {tg}...")
+        offsets = sorted(random.sample([0, 30, 60, 100, 150], k=2)) if randomize else [0, 30]
+        for off in offsets:
+            res = musicbrainz_get_json("/artist", {"query": f'tag:"{tg}"', "limit": 35, "offset": off})
+            for a in res.get("artists", []):
+                anm = str(a.get("name", "")).strip()
+                kn = normalize_text_token(anm)
+                if kn and not is_junk_track("", anm):
+                    discovered.setdefault(kn, {"name": anm, "mbid": str(a.get("id", ""))})
+            time.sleep(0.55)
+
+    if not discovered:
+        return []
+
+    pool_items = list(discovered.values())
+    if prefer_new_artists and seen_art_norm:
+        unseen = [x for x in pool_items if normalize_text_token(x["name"]) not in seen_art_norm]
+        seen_part = [x for x in pool_items if normalize_text_token(x["name"]) in seen_art_norm]
+        if randomize:
+            random.shuffle(unseen)
+            random.shuffle(seen_part)
+        pool_items = unseen + seen_part
+    elif randomize:
+        random.shuffle(pool_items)
+
+    shortlist = pool_items[:min(len(pool_items), max(max_candidates * 3, 45))]
+    pop_map = fetch_listenbrainz_popularity_batch([x["mbid"] for x in shortlist if x.get("mbid")])
+    info_pairs: List[Tuple[str, int]] = [
+        (x["name"], int(pop_map.get(x["mbid"], -1))) for x in shortlist
+    ]
+
+    def _in_range(val: int, lo: int, hi: Optional[int]) -> bool:
+        if val < 0:
+            return lo == 0
+        return val >= lo and (hi is None or val <= hi)
+
+    selected = [(n, lst) for n, lst in info_pairs if _in_range(lst, min_l, max_l)]
+    if len(selected) < 4:
+        selected = info_pairs
+
+    return _resolve_lastfm_candidates_audio(
+        selected,
+        max_candidates=max_candidates,
+        max_per_artist=max_per_artist,
+        randomize=randomize,
+        prefer_audio=prefer_audio,
+        exclude_ids=skip_ids,
+        exclude_fps=skip_fps,
+        status_cb=status_cb,
+        graph_source="listenbrainz",
+    )
+
+
+def gather_obscure_by_artists_balanced(
+    seed_artists: List[str],
+    min_fans: int = 300,
+    max_fans: Optional[int] = 100000,
+    max_candidates: int = 24,
+    max_per_artist: int = 2,
+    randomize: bool = True,
+    prefer_new_artists: bool = True,
+    seen_artists: Optional[Set[str]] = None,
+    exclude_ids: Optional[Set[str]] = None,
+    exclude_fps: Optional[Set[str]] = None,
+    itunes_fallback: bool = True,
+    status_cb: Optional[Callable[[str], None]] = None,
+) -> List[Dict]:
+    skip_ids = set(exclude_ids or set())
+    skip_fps = set(exclude_fps or set())
+    seen_art_norm = {normalize_text_token(a) for a in (seen_artists or set()) if normalize_text_token(a)}
+    per_art_cap = max(1, min(3, int(max_per_artist)))
+    min_f = max(0, int(min_fans))
+    max_f = int(max_fans) if max_fans is not None else None
+    if max_f is not None and max_f < min_f:
+        min_f, max_f = max_f, min_f
+
     seed_ids: Set[int] = set()
     seed_names_lower: Set[str] = set()
     per_seed_pools: Dict[str, List[Dict]] = {}
+
+    def _in_range(fans_val: int, lo: int, hi: Optional[int]) -> bool:
+        return fans_val >= lo and (hi is None or fans_val <= hi)
 
     for name in seed_artists:
         if status_cb:
@@ -2950,7 +4091,7 @@ def gather_obscure_by_artists_balanced(
         time.sleep(0.12)
 
         hop1: Dict[int, Dict] = {}
-        rel = deezer_get_json(f"/artist/{aid}/related", {"limit": 18})
+        rel = deezer_get_json(f"/artist/{aid}/related", {"limit": 25})
         for r in rel.get("data", []):
             rid = int(r["id"])
             if rid not in seed_ids:
@@ -2958,36 +4099,68 @@ def gather_obscure_by_artists_balanced(
         time.sleep(0.12)
 
         discovered = dict(hop1)
-        hop1_sorted = sorted(hop1.values(), key=lambda x: int(x.get("nb_fan", 0)))
-        for h1 in hop1_sorted[:5]:
-            rel2 = deezer_get_json(f"/artist/{h1['id']}/related", {"limit": 12})
+        hop1_list = list(hop1.values())
+        if randomize:
+            # Prefer expanding through hop-1 artists closer to the requested fan range, but randomized each run
+            near_lo = max(0, min_f // 3)
+            near_hi = (max(max_f * 3, 100000) if max_f is not None else None)
+            near_h1 = [a for a in hop1_list if _in_range(int(a.get("nb_fan", 0)), near_lo, near_hi)]
+            far_h1 = [a for a in hop1_list if a not in near_h1]
+            random.shuffle(near_h1)
+            random.shuffle(far_h1)
+            expand_h1 = (near_h1 + far_h1)[:6]
+        else:
+            hop1_list.sort(key=lambda x: int(x.get("nb_fan", 0)))
+            expand_h1 = hop1_list[:5]
+
+        for h1 in expand_h1:
+            rel2 = deezer_get_json(f"/artist/{h1['id']}/related", {"limit": 15})
             for r in rel2.get("data", []):
                 rid = int(r["id"])
                 if rid not in seed_ids and rid not in discovered:
                     discovered[rid] = r
-            time.sleep(0.10)
+            time.sleep(0.09)
 
-        pool = [
+        base_valid = [
             a for a in discovered.values()
             if a.get("name", "").lower() not in seed_names_lower
             and not is_junk_track("", a.get("name", ""))
-            and min_fans <= int(a.get("nb_fan", 0)) <= max_fans
         ]
+
+        # Strict fan range filter with graceful staged relaxation only if pool is too sparse
+        pool = [a for a in base_valid if _in_range(int(a.get("nb_fan", 0)), min_f, max_f)]
         if len(pool) < 4:
-            pool = [
-                a for a in discovered.values()
-                if a.get("name", "").lower() not in seed_names_lower
-                and not is_junk_track("", a.get("name", ""))
-                and int(a.get("nb_fan", 0)) >= 50
-            ]
-        pool.sort(key=lambda x: int(x.get("nb_fan", 0)))
+            relax_lo = max(0, min_f // 4)
+            relax_hi = (max_f * 4 if max_f is not None else None)
+            pool = [a for a in base_valid if _in_range(int(a.get("nb_fan", 0)), relax_lo, relax_hi)]
+        if len(pool) < 3:
+            pool = [a for a in base_valid if int(a.get("nb_fan", 0)) >= 50]
+
+        if prefer_new_artists and seen_art_norm:
+            unseen = [a for a in pool if normalize_text_token(a.get("name", "")) not in seen_art_norm]
+            seen_part = [a for a in pool if normalize_text_token(a.get("name", "")) in seen_art_norm]
+            if randomize:
+                random.shuffle(unseen)
+                random.shuffle(seen_part)
+            else:
+                unseen.sort(key=lambda x: int(x.get("nb_fan", 0)))
+                seen_part.sort(key=lambda x: int(x.get("nb_fan", 0)))
+            pool = unseen + seen_part
+        else:
+            if randomize:
+                random.shuffle(pool)
+            else:
+                pool.sort(key=lambda x: int(x.get("nb_fan", 0)))
+
         per_seed_pools[art["name"]] = pool
 
     selected_artists: List[Dict] = []
     seen_aids: Set[int] = set()
     seed_keys = list(per_seed_pools.keys())
+    if randomize:
+        random.shuffle(seed_keys)
     cursors = {k: 0 for k in seed_keys}
-    artist_cap = max(max_candidates * 2, 36)
+    artist_cap = max(max_candidates * 2, 40)
 
     while seed_keys and len(selected_artists) < artist_cap:
         progressed = False
@@ -3018,14 +4191,15 @@ def gather_obscure_by_artists_balanced(
         aid = int(art["id"])
         aname = art.get("name", "Unknown")
         fans = int(art.get("nb_fan", 0))
-        top_res = deezer_get_json(f"/artist/{aid}/top", {"limit": 10})
+        top_res = deezer_get_json(f"/artist/{aid}/top", {"limit": 15})
         tracks = [
             t for t in top_res.get("data", [])
             if t.get("preview") and not is_junk_track(t.get("title", ""), aname)
         ]
-        if not tracks:
-            continue
-        tracks.sort(key=lambda t: int(t.get("rank", 0)))
+        if randomize:
+            random.shuffle(tracks)
+        else:
+            tracks.sort(key=lambda t: int(t.get("rank", 0)))
 
         added_for_artist = 0
         for tr in tracks:
@@ -3040,36 +4214,86 @@ def gather_obscure_by_artists_balanced(
                 seen_fps.add(fp)
             candidates.append({
                 "id": tid,
+                "provider": "deezer",
+                "graph_source": "deezer",
                 "artist": aname,
                 "title": title,
                 "album": tr.get("album", {}).get("title", ""),
                 "cover": tr.get("album", {}).get("cover_small", ""),
                 "fans": fans,
+                "fans_kind": "fans",
                 "rank": int(tr.get("rank", 0)),
                 "preview": tr["preview"],
                 "link": tr.get("link", ""),
             })
             added_for_artist += 1
-            if added_for_artist >= 2 or len(candidates) >= max_candidates:
+            if added_for_artist >= per_art_cap or len(candidates) >= max_candidates:
                 break
-        time.sleep(0.10)
+
+        # Automatic iTunes 30s M4A fallback when Deezer lacks playable previews for this band
+        if added_for_artist == 0 and itunes_fallback and len(candidates) < max_candidates:
+            it_tracks = resolve_artist_tracks_itunes(aname, limit=8)
+            if randomize:
+                random.shuffle(it_tracks)
+            for itr in it_tracks:
+                tid = str(itr["id"])
+                title = itr.get("title", "Unknown")
+                fp = track_fingerprint(itr.get("artist", aname), title)
+                t_only = normalize_text_token(title)
+                if tid in seen_tids or (fp and fp in seen_fps) or (t_only and t_only in seen_fps):
+                    continue
+                seen_tids.add(tid)
+                if fp:
+                    seen_fps.add(fp)
+                candidates.append({
+                    "id": tid,
+                    "provider": "itunes",
+                    "graph_source": "deezer",
+                    "artist": itr.get("artist", aname),
+                    "title": title,
+                    "album": itr.get("album", ""),
+                    "cover": itr.get("cover", ""),
+                    "fans": fans,
+                    "fans_kind": "fans",
+                    "rank": 0,
+                    "preview": itr["preview"],
+                    "link": itr.get("link", ""),
+                })
+                added_for_artist += 1
+                if added_for_artist >= per_art_cap or len(candidates) >= max_candidates:
+                    break
+            time.sleep(0.18)
+        else:
+            time.sleep(0.09)
 
     return candidates
 
 
 def gather_obscure_by_keywords(
     keywords: List[str],
-    max_candidates: int = 30,
+    max_candidates: int = 24,
+    max_per_artist: int = 2,
+    randomize: bool = True,
+    prefer_new_artists: bool = True,
+    include_itunes: bool = True,
+    seen_artists: Optional[Set[str]] = None,
     exclude_ids: Optional[Set[str]] = None,
     exclude_fps: Optional[Set[str]] = None,
 ) -> List[Dict]:
     skip_ids = set(exclude_ids or set())
     skip_fps = set(exclude_fps or set())
+    seen_art_norm = {normalize_text_token(a) for a in (seen_artists or set()) if normalize_text_token(a)}
+    per_art_cap = max(1, min(3, int(max_per_artist)))
     pool: Dict[str, Dict] = {}
     seen_fps: Set[str] = set(skip_fps)
 
     for kw in keywords:
-        for index in (0, 50, 100):
+        if randomize:
+            deep_offsets = random.sample([50, 100, 150, 200], k=2)
+            offsets = [0] + sorted(deep_offsets)
+        else:
+            offsets = [0, 50, 100]
+        for index in offsets:
             res = deezer_get_json("/search/track", {"q": kw, "limit": 50, "index": index})
             for tr in res.get("data", []):
                 tid = str(tr["id"])
@@ -3086,6 +4310,8 @@ def gather_obscure_by_keywords(
                     seen_fps.add(fp)
                 pool[tid] = {
                     "id": tid,
+                    "provider": "deezer",
+                    "graph_source": "deezer",
                     "artist": artist,
                     "title": title,
                     "album": tr.get("album", {}).get("title", ""),
@@ -3095,14 +4321,48 @@ def gather_obscure_by_keywords(
                     "preview": preview,
                     "link": tr.get("link", ""),
                 }
-            time.sleep(0.12)
+            time.sleep(0.11)
+        if include_itunes:
+            for itr in search_itunes_tracks(kw, limit=25):
+                tid = str(itr["id"])
+                if tid in pool or tid in skip_ids:
+                    continue
+                fp = track_fingerprint(itr["artist"], itr["title"])
+                t_only = normalize_text_token(itr["title"])
+                if (fp and fp in seen_fps) or (t_only and t_only in seen_fps):
+                    continue
+                if fp:
+                    seen_fps.add(fp)
+                pool[tid] = {
+                    **itr,
+                    "graph_source": "itunes",
+                    "fans": -1,
+                    "rank": 0,
+                }
+            time.sleep(0.15)
 
-    items = sorted(pool.values(), key=lambda x: x["rank"])
+    items = list(pool.values())
+    if prefer_new_artists and seen_art_norm:
+        unseen = [x for x in items if normalize_text_token(x["artist"]) not in seen_art_norm]
+        seen_part = [x for x in items if normalize_text_token(x["artist"]) in seen_art_norm]
+        if randomize:
+            random.shuffle(unseen)
+            random.shuffle(seen_part)
+        else:
+            unseen.sort(key=lambda x: x["rank"])
+            seen_part.sort(key=lambda x: x["rank"])
+        items = unseen + seen_part
+    else:
+        if randomize:
+            random.shuffle(items)
+        else:
+            items.sort(key=lambda x: x["rank"])
+
     filtered = []
     artist_counts: Dict[str, int] = {}
     for it in items:
         ak = it["artist"].lower()
-        if artist_counts.get(ak, 0) >= 2:
+        if artist_counts.get(ak, 0) >= per_art_cap:
             continue
         artist_counts[ak] = artist_counts.get(ak, 0) + 1
         filtered.append(it)

@@ -1,5 +1,5 @@
 """
-EchoTaste v3.9 — Local & Cloud-Ready Web App (Streamlit)
+EchoTaste v4.2 — Local & Cloud-Ready Web App (Streamlit)
 Multilingual (한국어 / English / 日本語 / 中文) GUI:
   - Zero Streamlit deprecation warnings (uses width="stretch" & st.iframe with version-safe fallback)
   - Globally distinct PCA 2D Taste Map axes (X and Y never repeat the same trait)
@@ -13,6 +13,7 @@ import csv
 import inspect
 import io
 import json
+import os
 import random
 import tempfile
 import time
@@ -40,6 +41,8 @@ DEMO_DIR = BASE_DIR / "demo"
 REPORTS_DIR = BASE_DIR / "reports"
 IS_CLOUD = core.is_cloud_environment()
 PREVIEW_TTL_SEC = 720  # Refresh Deezer signed 30s preview links after 12 min
+FAN_STOPS: List[Optional[int]] = [0, 300, 1_000, 3_000, 10_000, 30_000, 100_000, 300_000, 1_000_000, None]
+LISTENBRAINZ_STOPS: List[Optional[int]] = [0, 100, 500, 2_000, 10_000, 50_000, 200_000, None]
 
 for _d in (BASE_DIR / "references", BASE_DIR / "contrast", DEMO_DIR, CACHE_DIR, REPORTS_DIR):
     _d.mkdir(parents=True, exist_ok=True)
@@ -50,6 +53,30 @@ for _d in (BASE_DIR / "references", BASE_DIR / "contrast", DEMO_DIR, CACHE_DIR, 
 # ==============================================================================
 def _pick_lang(d: Dict[str, str], lang: str) -> str:
     return d.get(lang, d.get("en", next(iter(d.values()), "")))
+
+
+def _fmt_fan_stop(val: Optional[int], lang: str = "ko") -> str:
+    if val is None:
+        return {"ko": "∞ (무제한)", "en": "∞ (Any)", "ja": "∞ (上限なし)", "zh": "∞ (不限)"}.get(lang, "∞")
+    if val == 0:
+        return "0"
+    if val >= 1_000_000:
+        return f"{val // 1_000_000}M"
+    if val >= 1_000:
+        return f"{val // 1_000}K"
+    return str(val)
+
+
+def _get_default_lastfm_key() -> str:
+    env_k = os.environ.get("LASTFM_API_KEY", "").strip()
+    if env_k:
+        return env_k
+    try:
+        if hasattr(st, "secrets") and "LASTFM_API_KEY" in st.secrets:
+            return str(st.secrets["LASTFM_API_KEY"]).strip()
+    except Exception:
+        pass
+    return ""
 
 
 def _get_query_param(name: str) -> str:
@@ -131,10 +158,11 @@ I18N: Dict[str, Dict[str, str]] = {
             "💡 **Tip:** 로컬 음원이 없어도 **1번 탭** 검색이나 스타터 프리셋으로 바로 시작할 수 있어요. "
             "로컬 실행 시 `references/` · `contrast/` 폴더의 파일도 자동 반영됩니다."
         ),
-        "deezer_attr": "30s Previews & Metadata via [Deezer](https://www.deezer.com)",
+        "deezer_attr": "30s Previews via [Deezer](https://www.deezer.com) & [Apple iTunes](https://music.apple.com) · Free Scene Graph via [ListenBrainz](https://listenbrainz.org) & [MusicBrainz](https://musicbrainz.org)",
         "tab_dna": "🧬 내 사운드 취향",
         "tab_discover": "🧭 숨은 곡 발굴",
         "tab_coach": "🎚️ 자작곡 사운드 코치",
+        "tab_library": "📚 내 찜·취향 목록",
         "empty_title": "아직 등록된 취향 곡이 없어요!",
         "empty_desc": (
             "아래 **원클릭 스타터 프리셋**으로 10초 만에 체험해 보거나, 아래 검색창에서 좋아하는 노래 5~10곡을 검색해 "
@@ -145,9 +173,20 @@ I18N: Dict[str, Dict[str, str]] = {
         "preset_idm": "🎛️ IDM · 앰비언트",
         "preset_indie": "🎸 인디 · 아트록",
         "preset_done": "프리셋 {n}곡을 불러와 사운드 DNA를 생성했어요!",
-        "add_online_header": "🔍 음원 파일 없이 곡 검색해서 취향 추가 (입력 후 Enter로 바로 검색)",
-        "search_placeholder": "예: Cocteau Twins, Slowdive, Radiohead, Grimes... (Enter)",
+        "add_online_header": "🔍 곡 제목 · 아티스트로 검색해서 취향 추가 (유튜브 URL X · 입력 후 Enter)",
+        "search_placeholder": "아티스트 - 곡 제목 입력 (유튜브 링크 아님 · 예: Slowdive - Alison)",
+        "yt_listen": "▶ YouTube ↗",
+        "upload_ref_header": "📁 내 음원 파일 올려서 취향에 추가 (웹/로컬 공통 · 원본 즉시 삭제)",
+        "upload_ref_desc": "WAV / FLAC / MP3 / M4A 파일을 올리면 음향 특징 수치만 추출한 뒤 원본 파일은 즉시 파기합니다. (웹 세션 메모리 내 임시 보관)",
+        "upload_ref_role": "추가할 분류",
+        "upload_ref_btn": "➕ 파일 분석 후 취향에 반영",
+        "upload_ref_ok": "업로드 파일 {n}곡의 사운드 특징을 반영했어요! (원본 파일 즉시 삭제됨)",
+        "upload_ref_err": "일부 오디오 파일을 읽지 못했어요. 파일 형식을 확인해 주세요.",
+        "upload_tag": "업로드",
         "search_btn": "검색",
+        "search_src_hybrid": "Deezer + iTunes",
+        "search_src_deezer": "Deezer만",
+        "search_src_itunes": "iTunes (30초 M4A)",
         "btn_like": "👍 취향",
         "btn_contrast": "👎 제외",
         "btn_skip": "✖ 넘기기",
@@ -226,6 +265,69 @@ I18N: Dict[str, Dict[str, str]] = {
         "kw_input": "장르·무드 키워드 (쉼표 구분 · Enter로 바로 발굴)",
         "max_fans": "유명 밴드 제외 기준 (팬 수)",
         "help_max_fans": "Deezer 팬 수가 이 값보다 많은 유명 아티스트는 건너뛰고, 더 적은 언더그라운드·마이너 아티스트부터 먼저 발굴합니다. 낮출수록 더 깊고 생소한 곡이 나옵니다.",
+        "fan_range_label": "탐색 인지도 범위 (Deezer 팬 수)",
+        "help_fan_range": (
+            "왼쪽(최소)과 오른쪽(최대)을 조절해 원하는 인지도 구간의 아티스트만 탐색합니다.\n\n"
+            "• **0 ~ 3K (초마이너):** 밴드캠프급 극소수 언더그라운드·컬트 밴드\n"
+            "• **3K ~ 30K (마이너 핵심):** 처음 보는데 완성도 높은 숨은 실력파가 가장 많은 구간\n"
+            "• **30K ~ 150K (인디 중견):** 장르 대표급·컬트 클래식 (예: Cocteau Twins 약 13만)\n"
+            "• **150K ~ 1M (메이저 인디):** 유명 얼터너티브·거물 인디 (예: PJ Harvey 약 37만)\n"
+            "• **1M ~ ∞ (레전드 포함):** 글로벌 명반까지 팬 수 제한 없이 사운드 결로만 탐색"
+        ),
+        "fan_scale_guide": "💡 기준: **0–3K** 초마이너 · **3K–30K** 마이너(추천) · **30K–150K** 인디 중견 · **150K–1M** 메이저 인디 · **1M+** 레전드",
+        "per_artist_label": "아티스트당 최대 곡 수",
+        "help_per_artist": "한 번의 발굴에서 같은 아티스트 곡을 몇 곡까지 가져올지 정합니다. 1곡이면 최대한 다양한 밴드를, 2곡이면 밴드당 대표 2곡씩 꼼꼼히 들어볼 수 있어요.",
+        "disc_randomize": "🎲 범위 내 랜덤 탐색 (매번 새 밴드)",
+        "help_disc_randomize": "켜면 선택한 팬 수 범위 안에서 연관 아티스트와 곡을 무작위로 섞어 뽑아, 다시 발굴해도 똑같은 밴드만 반복되지 않습니다. 끄면 팬 수가 가장 적은 순으로 고정 탐색합니다.",
+        "disc_prefer_new": "🆕 처음 보는 아티스트 우선",
+        "help_disc_prefer_new": "이미 취향·비교군·넘긴 곡에 한 번이라도 나왔던 아티스트는 뒤로 미루고, 완전히 처음 보는 밴드부터 먼저 보여줍니다.",
+        "btn_shuffle_seeds": "🎲 시드 랜덤 교체",
+        "help_shuffle_seeds": "내 취향 곡(또는 선택한 취향 타입) 안에서 다른 아티스트 4팀을 무작위로 뽑아 완전히 새로운 음악 골목으로 탐색합니다.",
+        "seeds_shuffled_ok": "기준 아티스트를 새로 섞었어요!",
+        "disc_source_label": "후보 수집 소스 (채점·순위는 100% 순수 오디오 파형 물리만 사용)",
+        "src_deezer_itunes": "🌐 Deezer + iTunes 보강 (무료 · 키 불필요)",
+        "src_listenbrainz_hybrid": "🧭 ListenBrainz + MusicBrainz 씬 그래프 + Deezer/iTunes 음원 (100% 무료 · 키 불필요)",
+        "lb_range_label": "탐색 인지도 범위 (ListenBrainz 누적 청취자 수)",
+        "help_lb_range": (
+            "오픈소스 ListenBrainz 유저 수 기준입니다 (키 발급 불필요).\n\n"
+            "• **0 ~ 500 (초마이너):** 극소수 언더그라운드·컬트 밴드\n"
+            "• **500 ~ 10K (마이너 핵심):** 숨은 실력파가 가장 풍부한 구간\n"
+            "• **10K ~ 50K (인디 중견):** 장르 대표·컬트 명반급\n"
+            "• **50K ~ 200K (메이저 인디):** 유명 얼터너티브·거장\n"
+            "• **200K ~ ∞ (레전드 포함):** 제한 없이 순수 오디오 파형으로만 탐색"
+        ),
+        "lb_scale_guide": "💡 ListenBrainz 기준: **0–500** 초마이너 · **500–10K** 마이너(추천) · **10K–50K** 인디 중견 · **50K–200K** 메이저 인디 · **200K+** 레전드",
+        "prefetch_msg": "⚡ 30초 미리듣기 음원 {n}곡을 병렬로 받아오는 중...",
+        "lib_manage_hint": "📚 등록한 취향 곡 · 비교군 · 넘긴 곡 전체 목록과 유튜브 링크는 상단 **4번 탭** (📚 내 찜·취향 목록)에서 한눈에 관리할 수 있어요.",
+        "lib_tab_intro": "내가 👍 찜한 취향 곡, 👎 비교군, ✖ 넘긴 곡을 한눈에 보고 원곡을 유튜브에서 바로 열거나 플레이리스트 텍스트로 복사할 수 있어요.",
+        "lib_empty": "아직 이 목록에 등록된 곡이 없어요.",
+        "lib_copy_header": "📋 취향 곡 목록 텍스트 복사 / TXT 저장",
+        "lib_dl_txt": "⬇️ 취향 목록 TXT 저장",
+        "lib_tab_fav": "👍 취향 곡",
+        "lib_tab_con": "👎 비교군",
+        "lib_tab_skip": "✖ 넘긴 곡",
+        "lib_restore_btn": "복원",
+        "src_lastfm_hybrid": "🧭 Last.fm 씬 그래프 + Deezer/iTunes 음원 (무료 API 키)",
+        "lastfm_key_label": "Last.fm API Key (세션 내 임시 사용 · 무료 발급)",
+        "lastfm_key_placeholder": "여기에 Last.fm API Key 붙여넣기...",
+        "lastfm_key_help": "무료 키 30초 발급: https://www.last.fm/api/account/create (Streamlit Secrets에 LASTFM_API_KEY를 등록하면 자동 입력됩니다)",
+        "lastfm_key_needed": "Last.fm 씬 그래프를 쓰려면 무료 API 키를 입력해 주세요 ([여기서 30초 무료 발급](https://www.last.fm/api/account/create)). 키 없이 쓰려면 위에서 **Deezer + iTunes 보강**을 선택하세요.",
+        "lastfm_key_loaded": "✅ 서버 설정(Secrets/환경변수)에서 Last.fm API 키가 자동 연동되었습니다.",
+        "lastfm_api_err": "Last.fm API 키가 올바르지 않거나 호출 제한에 걸렸어요. 키를 확인해 주세요.",
+        "audio_pref_label": "30초 음원 우선순위",
+        "audio_pref_dz": "Deezer 우선 + iTunes 보강 (빠름)",
+        "audio_pref_it": "iTunes 우선 + Deezer 보강 (만료 없음 · 일본/인디 강점)",
+        "lastfm_range_label": "탐색 인지도 범위 (Last.fm 누적 청취자 수)",
+        "help_lastfm_range": (
+            "Last.fm 청취자 수는 Deezer 팬 수보다 보통 3~5배 큽니다.\n\n"
+            "• **0 ~ 5K (초마이너):** 밴드캠프·로컬 언더그라운드\n"
+            "• **5K ~ 100K (마이너 핵심):** 씬에서 숨겨진 실력파가 가장 많은 구간\n"
+            "• **100K ~ 500K (인디 중견):** 장르 대표·컬트 클래식\n"
+            "• **500K ~ 3M (메이저 인디):** 유명 얼터너티브·거장\n"
+            "• **3M ~ ∞ (레전드 포함):** 제한 없이 순수 오디오 파형으로만 탐색"
+        ),
+        "lastfm_scale_guide": "💡 Last.fm 기준: **0–5K** 초마이너 · **5K–100K** 마이너(추천) · **100K–500K** 인디 중견 · **500K–3M** 메이저 인디 · **3M+** 레전드",
+        "pure_waveform_note": "🎛️ **순수 파형 판별 원칙 유지:** ListenBrainz·MusicBrainz·Deezer·iTunes는 후보 밴드와 30초 음원 수집에만 쓰이며, 최종 일치도와 순위는 **100% 오디오 파형 물리** (Engine A & B)만으로 계산됩니다.",
         "scan_count": "분석할 최대 곡 수",
         "start_online": "🚀 마이너 곡 발굴 시작",
         "need_seed": "기준 아티스트나 키워드를 1개 이상 입력해 주세요.",
@@ -316,10 +418,11 @@ I18N: Dict[str, Dict[str, str]] = {
             "💡 **Tip:** No local files? Use **Tab 1** search or starter presets to start in seconds. "
             "Locally, files in `references/` & `contrast/` are included automatically."
         ),
-        "deezer_attr": "30s Previews & Metadata via [Deezer](https://www.deezer.com)",
+        "deezer_attr": "30s Previews via [Deezer](https://www.deezer.com) & [Apple iTunes](https://music.apple.com) · Free Scene Graph via [ListenBrainz](https://listenbrainz.org) & [MusicBrainz](https://musicbrainz.org)",
         "tab_dna": "🧬 My Sound DNA",
         "tab_discover": "🧭 Discover Gems",
         "tab_coach": "🎚️ Demo Mix Coach",
+        "tab_library": "📚 My Saved List",
         "empty_title": "No favorite tracks added yet!",
         "empty_desc": (
             "Try a **1-click starter preset** below to explore in 10 seconds, or search 5–10 songs you love "
@@ -330,9 +433,20 @@ I18N: Dict[str, Dict[str, str]] = {
         "preset_idm": "🎛️ IDM / Ambient",
         "preset_indie": "🎸 Indie / Art Rock",
         "preset_done": "Loaded {n} starter tracks and built your Sound DNA!",
-        "add_online_header": "🔍 Build Taste Without Local Files (Press Enter to Search)",
-        "search_placeholder": "e.g. Cocteau Twins, Slowdive, Radiohead, Grimes... (Enter)",
+        "add_online_header": "🔍 Search by Artist or Track Title (Not a YouTube URL · Press Enter)",
+        "search_placeholder": "Artist - Track Title (not a URL · e.g. Slowdive - Alison)",
+        "yt_listen": "▶ YouTube ↗",
+        "upload_ref_header": "📁 Upload Your Own Audio Files to Taste Profile (Web & Local · Auto-Deleted)",
+        "upload_ref_desc": "Upload WAV / FLAC / MP3 / M4A files — only acoustic feature vectors are extracted and original files are deleted immediately.",
+        "upload_ref_role": "Add As",
+        "upload_ref_btn": "➕ Analyze & Add to Profile",
+        "upload_ref_ok": "Added {n} uploaded track(s) to your profile! (Original audio deleted immediately.)",
+        "upload_ref_err": "Could not decode one or more audio files.",
+        "upload_tag": "Upload",
         "search_btn": "Search",
+        "search_src_hybrid": "Deezer + iTunes",
+        "search_src_deezer": "Deezer Only",
+        "search_src_itunes": "iTunes (30s M4A)",
         "btn_like": "👍 Like",
         "btn_contrast": "👎 Pass",
         "btn_skip": "✖ Skip",
@@ -411,6 +525,69 @@ I18N: Dict[str, Dict[str, str]] = {
         "kw_input": "Genre / Mood Keywords (comma-separated · press Enter)",
         "max_fans": "Mainstream Cutoff (Fans)",
         "help_max_fans": "Artists with more Deezer fans than this cap are skipped so deeper underground bands come first. Lower = more obscure.",
+        "fan_range_label": "Popularity Range (Deezer Fans)",
+        "help_fan_range": (
+            "Drag both ends to target any obscurity-to-mainstream window:\n\n"
+            "• **0–3K (Deep Underground):** Bandcamp-scale bedroom & cult acts\n"
+            "• **3K–30K (Indie Gems):** Sweet spot for unknown yet high-craft bands\n"
+            "• **30K–150K (Cult Classics):** Genre staples (e.g., Cocteau Twins ~130K)\n"
+            "• **150K–1M (Major Indie):** Established alt greats (e.g., PJ Harvey ~370K)\n"
+            "• **1M–∞ (All / Legends):** No upper cap — discover purely by sound physics"
+        ),
+        "fan_scale_guide": "💡 Guide: **0–3K** Underground · **3K–30K** Obscure Gems · **30K–150K** Mid Indie · **150K–1M** Major Indie · **1M+** Legends",
+        "per_artist_label": "Max Tracks / Artist",
+        "help_per_artist": "How many tracks to include from the same artist in one run. Set to 1 for maximum band variety, or 2 to sample a couple of tracks per artist.",
+        "disc_randomize": "🎲 Randomize Within Range",
+        "help_disc_randomize": "Shuffles 2-hop related branches, artists, and tracks inside your selected fan range so repeated runs keep surfacing fresh bands instead of repeating the exact same ones.",
+        "disc_prefer_new": "🆕 Prioritize Unheard Artists",
+        "help_disc_prefer_new": "Pushes artists already in your favorites, contrasts, or skipped history to the back so brand-new bands surface first.",
+        "btn_shuffle_seeds": "🎲 Shuffle Seeds",
+        "help_shuffle_seeds": "Pick a fresh random set of up to 4 seed artists from your favorites (or selected Vibe Type) to explore a new musical neighborhood.",
+        "seeds_shuffled_ok": "Shuffled to fresh seed artists!",
+        "disc_source_label": "Candidate Discovery Source (Scoring stays 100% pure audio waveform physics)",
+        "src_deezer_itunes": "🌐 Deezer + iTunes Fallback (Free · No Key)",
+        "src_listenbrainz_hybrid": "🧭 ListenBrainz + MusicBrainz Scene Graph + Deezer/iTunes Audio (100% Free · No Key)",
+        "lb_range_label": "Popularity Range (ListenBrainz Listeners)",
+        "help_lb_range": (
+            "Based on open-source ListenBrainz listener counts (zero API key needed):\n\n"
+            "• **0–500 (Deep Underground):** Cult & bedroom acts\n"
+            "• **500–10K (Indie Gems):** Sweet spot for hidden high-craft bands\n"
+            "• **10K–50K (Mid Indie):** Genre staples & cult classics\n"
+            "• **50K–200K (Major Indie):** Established alt greats\n"
+            "• **200K–∞ (All / Legends):** No upper cap — pure waveform discovery"
+        ),
+        "lb_scale_guide": "💡 ListenBrainz Guide: **0–500** Underground · **500–10K** Obscure Gems · **10K–50K** Mid Indie · **50K–200K** Major Indie · **200K+** Legends",
+        "prefetch_msg": "⚡ Downloading {n} 30s audio previews in parallel...",
+        "lib_manage_hint": "📚 View and manage all your saved Favorites, Contrast, and Skipped tracks (with YouTube links) in **Tab 4 (📚 My Saved List)**.",
+        "lib_tab_intro": "Review all tracks you 👍 Liked, 👎 Passed, or ✖ Skipped — open full songs directly on YouTube or export as a text list.",
+        "lib_empty": "No tracks in this list yet.",
+        "lib_copy_header": "📋 Copy / Export Favorites as Text",
+        "lib_dl_txt": "⬇️ Download Favorites TXT",
+        "lib_tab_fav": "👍 Favorites",
+        "lib_tab_con": "👎 Contrast",
+        "lib_tab_skip": "✖ Skipped",
+        "lib_restore_btn": "Restore",
+        "src_lastfm_hybrid": "🧭 Last.fm Scene Graph + Deezer/iTunes Audio (Free API Key)",
+        "lastfm_key_label": "Last.fm API Key (Session-only · Free)",
+        "lastfm_key_placeholder": "Paste your Last.fm API Key here...",
+        "lastfm_key_help": "Get a free key in 30s at https://www.last.fm/api/account/create (or set LASTFM_API_KEY in Streamlit Secrets).",
+        "lastfm_key_needed": "Enter a free Last.fm API key to use the Last.fm scene graph ([get one free in 30s](https://www.last.fm/api/account/create)), or switch back to **Deezer + iTunes Fallback** above.",
+        "lastfm_key_loaded": "✅ Last.fm API key loaded automatically from server Secrets / environment.",
+        "lastfm_api_err": "Last.fm API key looks invalid or rate-limited. Please check your key.",
+        "audio_pref_label": "30s Audio Priority",
+        "audio_pref_dz": "Deezer first + iTunes fallback (Fast)",
+        "audio_pref_it": "iTunes first + Deezer fallback (Non-expiring · Great JP/Indie)",
+        "lastfm_range_label": "Popularity Range (Last.fm Listeners)",
+        "help_lastfm_range": (
+            "Last.fm listener counts are typically 3–5x larger than Deezer fan counts:\n\n"
+            "• **0–5K (Deep Underground):** Bandcamp & local cult acts\n"
+            "• **5K–100K (Indie Gems):** Sweet spot for unknown yet high-craft scenes\n"
+            "• **100K–500K (Cult Classics):** Genre staples & beloved records\n"
+            "• **500K–3M (Major Indie):** Established alt legends\n"
+            "• **3M–∞ (All / Legends):** No upper cap — pure waveform discovery"
+        ),
+        "lastfm_scale_guide": "💡 Last.fm Guide: **0–5K** Underground · **5K–100K** Obscure Gems · **100K–500K** Mid Indie · **500K–3M** Major Indie · **3M+** Legends",
+        "pure_waveform_note": "🎛️ **Pure Waveform Principle:** ListenBrainz, MusicBrainz, Deezer, and iTunes only gather candidate previews — final scores and rankings are **100% pure audio waveform physics (Engine A & B)**.",
         "scan_count": "Max Tracks",
         "start_online": "🚀 Start Obscure Discovery",
         "need_seed": "Please enter at least one seed artist or keyword.",
@@ -501,10 +678,11 @@ I18N: Dict[str, Dict[str, str]] = {
             "💡 **ヒント:** ローカル音源がなくても **タブ1** の検索・プリセットですぐ試せます。"
             "ローカル実行時は `references/`・`contrast/` の曲も自動反映されます。"
         ),
-        "deezer_attr": "30s Previews & Metadata via [Deezer](https://www.deezer.com)",
+        "deezer_attr": "30s Previews via [Deezer](https://www.deezer.com) & [Apple iTunes](https://music.apple.com) · Free Scene Graph via [ListenBrainz](https://listenbrainz.org) & [MusicBrainz](https://musicbrainz.org)",
         "tab_dna": "🧬 マイ好みDNA",
         "tab_discover": "🧭 隠れた名曲発掘",
         "tab_coach": "🎚️ 自作曲コーチ",
+        "tab_library": "📚 マイ保存・好み一覧",
         "empty_title": "まだお気に入り曲が登録されていません！",
         "empty_desc": (
             "下の **1クリック・プリセット** で10秒体験するか、下の検索欄で好きな曲を5〜10曲探して **👍 好み** に追加してください。"
@@ -515,9 +693,20 @@ I18N: Dict[str, Dict[str, str]] = {
         "preset_idm": "🎛️ IDM・アンビエント",
         "preset_indie": "🎸 インディー・アートロック",
         "preset_done": "プリセット{n}曲を読み込み、サウンドDNAを作成しました！",
-        "add_online_header": "🔍 音源なしで曲検索して好みを登録（入力後 Enter で即検索）",
-        "search_placeholder": "例: Cocteau Twins, Slowdive, Radiohead, Grimes... (Enter)",
+        "add_online_header": "🔍 曲名・アーティスト名で検索して登録（YouTube URL不可・Enter）",
+        "search_placeholder": "アーティスト名 - 曲名を入力（URL不可 · 例: Slowdive - Alison）",
+        "yt_listen": "▶ YouTube ↗",
+        "upload_ref_header": "📁 手持ちの音源ファイルをアップロードして好みに追加（原本即削除）",
+        "upload_ref_desc": "WAV / FLAC / MP3 / M4Aを解析し、音の数値特徴のみをセッションに保持して原本ファイルは即削除します。",
+        "upload_ref_role": "追加先",
+        "upload_ref_btn": "➕ 解析して好みに反映",
+        "upload_ref_ok": "アップロードした{n}曲の特徴を反映しました！（原本ファイルは即削除済）",
+        "upload_ref_err": "一部の音声ファイルを読み込めませんでした。",
+        "upload_tag": "アップロード",
         "search_btn": "検索",
+        "search_src_hybrid": "Deezer + iTunes",
+        "search_src_deezer": "Deezerのみ",
+        "search_src_itunes": "iTunes (30秒 M4A)",
         "btn_like": "👍 好み",
         "btn_contrast": "👎 違う",
         "btn_skip": "✖ スキップ",
@@ -596,6 +785,69 @@ I18N: Dict[str, Dict[str, str]] = {
         "kw_input": "ジャンル・ムードのキーワード（カンマ区切り・Enter）",
         "max_fans": "有名バンド除外の上限ファン数",
         "help_max_fans": "Deezerファン数がこの値を超える有名バンドを除外し、より無名なアーティストから優先して発掘します。低くするほどディープな曲が出ます。",
+        "fan_range_label": "知名度の探索レンジ（Deezerファン数）",
+        "help_fan_range": (
+            "最小〜最大の両端を調整して、狙いたい知名度帯のアーティストを探索します。\n\n"
+            "• **0〜3K（超マイナー）:** 極少数のアンダーグラウンド・カルトバンド\n"
+            "• **3K〜30K（マイナー本命）:** 無名でも完成度の高い隠れ実力派が多い帯域\n"
+            "• **30K〜150K（中堅インディー）:** ジャンル代表格・名盤系（例: Cocteau Twins 約13万）\n"
+            "• **150K〜1M（メジャーインディー）:** 有名オルタナ・大御所インディー\n"
+            "• **1M〜∞（上限なし）:** レジェンドまで問わず純粋な音の相性で発掘"
+        ),
+        "fan_scale_guide": "💡 目安: **0–3K** 超マイナー · **3K–30K** マイナー(推奨) · **30K–150K** 中堅インディー · **150K–1M** メジャー寄り · **1M+** レジェンド",
+        "per_artist_label": "1アーティスト最大曲数",
+        "help_per_artist": "1回の発掘で同じアーティストから最大何曲まで拾うか指定します。1曲にするとバンドの幅が最大化され、2曲にすると代表曲をじっくり聴き比べられます。",
+        "disc_randomize": "🎲 レンジ内でランダム探索",
+        "help_disc_randomize": "オンにすると選んだファン数レンジ内で関連ルートと曲を毎回シャッフルし、同じバンドばかり出るのを防ぎます。オフでファン数の少ない順に固定探索します。",
+        "disc_prefer_new": "🆕 初見アーティストを優先",
+        "help_disc_prefer_new": "お気に入り・比較用・スキップ履歴に一度でも出たアーティストは後回しにし、完全に初めて見るバンドを優先表示します。",
+        "btn_shuffle_seeds": "🎲 シードをランダム変更",
+        "help_shuffle_seeds": "お気に入り（または選択中タイプ）から別のアーティスト4組をランダムに選び、新しい音楽エリアを探索します。",
+        "seeds_shuffled_ok": "シードアーティストをシャッフルしました！",
+        "disc_source_label": "候補の取得ソース（採点・順位は100%純粋な音声波形物理のみ）",
+        "src_deezer_itunes": "🌐 Deezer + iTunes補完（無料・キー不要）",
+        "src_listenbrainz_hybrid": "🧭 ListenBrainz + MusicBrainz シーングラフ + Deezer/iTunes音源（完全無料・キー不要）",
+        "lb_range_label": "知名度の探索レンジ（ListenBrainzリスナー数）",
+        "help_lb_range": (
+            "オープンソースListenBrainzのユーザー数基準です（APIキー不要）。\n\n"
+            "• **0〜500（超マイナー）:** 極少数のアンダーグラウンド・カルト勢\n"
+            "• **500〜10K（マイナー本命）:** 隠れ実力派が最も多い帯域\n"
+            "• **10K〜50K（中堅インディー）:** ジャンル代表格・名盤系\n"
+            "• **50K〜200K（メジャーインディー）:** 有名オルタナ・大御所\n"
+            "• **200K〜∞（上限なし）:** 純粋な波形の相性のみで全帯域から発掘"
+        ),
+        "lb_scale_guide": "💡 ListenBrainz目安: **0–500** 超マイナー · **500–10K** マイナー(推奨) · **10K–50K** 中堅インディー · **50K–200K** メジャー寄り · **200K+** レジェンド",
+        "prefetch_msg": "⚡ 30秒試聴音源（{n}曲）を並列ダウンロード中...",
+        "lib_manage_hint": "📚 登録したお気に入り・比較用・スキップ一覧とYouTubeリンクは **タブ4（📚 マイ保存・好み一覧）** で見やすく管理できます。",
+        "lib_tab_intro": "👍 お気に入り・👎 比較用・✖ スキップした曲を一覧で確認し、YouTubeで原曲を開いたりテキスト書き出しができます。",
+        "lib_empty": "このリストにはまだ曲がありません。",
+        "lib_copy_header": "📋 お気に入り一覧のテキストコピー / TXT保存",
+        "lib_dl_txt": "⬇️ お気に入りTXT保存",
+        "lib_tab_fav": "👍 お気に入り",
+        "lib_tab_con": "👎 比較用",
+        "lib_tab_skip": "✖ スキップ",
+        "lib_restore_btn": "戻す",
+        "src_lastfm_hybrid": "🧭 Last.fmシーングラフ + Deezer/iTunes音源（無料APIキー）",
+        "lastfm_key_label": "Last.fm APIキー（セッション内のみ使用・無料）",
+        "lastfm_key_placeholder": "Last.fm APIキーを貼り付け...",
+        "lastfm_key_help": "無料キー取得(30秒): https://www.last.fm/api/account/create （Streamlit SecretsにLASTFM_API_KEY設定で自動連携）",
+        "lastfm_key_needed": "Last.fmシーングラフを使うには無料APIキーを入力してください（[こちらで無料発行](https://www.last.fm/api/account/create)）。キー不要で使う場合は上の **Deezer + iTunes補完** を選んでください。",
+        "lastfm_key_loaded": "✅ サーバー設定（Secrets/環境変数）からLast.fm APIキーを読み込みました。",
+        "lastfm_api_err": "Last.fm APIキーが無効かレート制限に達しました。キーをご確認ください。",
+        "audio_pref_label": "30秒音源の優先順",
+        "audio_pref_dz": "Deezer優先 + iTunes補完（高速）",
+        "audio_pref_it": "iTunes優先 + Deezer補完（期限切れなし・邦楽/インディー強い）",
+        "lastfm_range_label": "知名度の探索レンジ（Last.fmリスナー数）",
+        "help_lastfm_range": (
+            "Last.fmのリスナー数はDeezerファン数の約3〜5倍が目安です。\n\n"
+            "• **0〜5K（超マイナー）:** アンダーグラウンド・ローカル勢\n"
+            "• **5K〜100K（マイナー本命）:** 隠れ実力派が最も充実した帯域\n"
+            "• **100K〜500K（中堅インディー）:** ジャンル代表格・名盤系\n"
+            "• **500K〜3M（メジャーインディー）:** 有名オルタナ・大御所\n"
+            "• **3M〜∞（上限なし）:** 純粋な波形の相性のみで全帯域から発掘"
+        ),
+        "lastfm_scale_guide": "💡 Last.fm目安: **0–5K** 超マイナー · **5K–100K** マイナー(推奨) · **100K–500K** 中堅インディー · **500K–3M** メジャー寄り · **3M+** レジェンド",
+        "pure_waveform_note": "🎛️ **純粋波形判定の原則:** ListenBrainz・MusicBrainz・Deezer・iTunesは候補と30秒音源の収集のみに使用し、最終スコアと順位は **100%音声波形の物理特徴（Engine A & B）** のみで計算します。",
         "scan_count": "解析する最大曲数",
         "start_online": "🚀 マイナー曲を発掘開始",
         "need_seed": "シードアーティストまたはキーワードを1つ以上入力してください。",
@@ -686,10 +938,11 @@ I18N: Dict[str, Dict[str, str]] = {
             "💡 **提示：** 没有本地音频也没关系，在 **标签 1** 直接搜歌或用一键预设就能立刻体验。 "
             "本地运行时，`references/` 与 `contrast/` 文件夹中的音频会自动同步。"
         ),
-        "deezer_attr": "30s Previews & Metadata via [Deezer](https://www.deezer.com)",
+        "deezer_attr": "30s Previews via [Deezer](https://www.deezer.com) & [Apple iTunes](https://music.apple.com) · Free Scene Graph via [ListenBrainz](https://listenbrainz.org) & [MusicBrainz](https://musicbrainz.org)",
         "tab_dna": "🧬 我的声音 DNA",
         "tab_discover": "🧭 挖掘小众好歌",
         "tab_coach": "🎚️ 原创混音教练",
+        "tab_library": "📚 我的收藏与偏好列表",
         "empty_title": "还没有添加任何偏好曲目！",
         "empty_desc": (
             "可以点击下方 **一键上手预设** 10 秒体验，或在下方搜索框搜 5–10 首你喜欢的歌并点 **👍 喜欢**。 "
@@ -700,9 +953,20 @@ I18N: Dict[str, Dict[str, str]] = {
         "preset_idm": "🎛️ IDM · 氛围电子",
         "preset_indie": "🎸 独立 · 艺术摇滚",
         "preset_done": "已加载 {n} 首预设曲目并生成你的声音 DNA！",
-        "add_online_header": "🔍 无需本地文件，搜歌建立偏好（输入后按 Enter 直接搜索）",
-        "search_placeholder": "例：Cocteau Twins, Slowdive, Radiohead, Grimes... (按 Enter)",
+        "add_online_header": "🔍 输入歌手或歌名搜索添加偏好（非 YouTube 链接 · 按 Enter 搜索）",
+        "search_placeholder": "输入 歌手 - 歌名（不是链接 · 例：Slowdive - Alison）",
+        "yt_listen": "▶ YouTube ↗",
+        "upload_ref_header": "📁 上传自己的音频文件加入偏好（网页/本地通用 · 原文件即删）",
+        "upload_ref_desc": "上传 WAV / FLAC / MP3 / M4A 文件后，仅提取声学特征数值存入当前会话，原音频文件会立即销毁。",
+        "upload_ref_role": "加入分类",
+        "upload_ref_btn": "➕ 分析并加入偏好",
+        "upload_ref_ok": "已提取 {n} 首上传音频的特征并更新模型！（原音频已立即删除）",
+        "upload_ref_err": "部分音频文件无法解码，请检查格式。",
+        "upload_tag": "上传",
         "search_btn": "搜索",
+        "search_src_hybrid": "Deezer + iTunes",
+        "search_src_deezer": "仅 Deezer",
+        "search_src_itunes": "iTunes (30秒 M4A)",
         "btn_like": "👍 喜欢",
         "btn_contrast": "👎 不合",
         "btn_skip": "✖ 跳过",
@@ -781,6 +1045,69 @@ I18N: Dict[str, Dict[str, str]] = {
         "kw_input": "流派/氛围关键词（逗号分隔 · 按 Enter）",
         "max_fans": "主流乐队过滤上限（粉丝数）",
         "help_max_fans": "跳过 Deezer 粉丝数高于此上限的热门音乐人，优先从更冷门的地下/小众音乐人开始挖掘。调得越低越冷门。",
+        "fan_range_label": "知名度探索范围（Deezer 粉丝数）",
+        "help_fan_range": (
+            "拖动左右两端，自由设定想挖掘的冷门到主流区间：\n\n"
+            "• **0–3K（超小众）：** 极少数地下、卧室音乐与冷门邪典乐队\n"
+            "• **3K–30K（小众核心）：** “第一次听却质感惊艳”的宝藏乐队最集中的区间\n"
+            "• **30K–150K（独立中坚）：** 流派代表与经典乐队（如 Cocteau Twins 约 13 万）\n"
+            "• **150K–1M（主流独立）：** 知名另类与大牌独立音乐人\n"
+            "• **1M–∞（不设上限）：** 从超冷门到传奇名盘全部按声音契合度挖掘"
+        ),
+        "fan_scale_guide": "💡 参考：**0–3K** 超小众 · **3K–30K** 小众宝藏(推荐) · **30K–150K** 独立中坚 · **150K–1M** 主流独立 · **1M+** 传奇名盘",
+        "per_artist_label": "每位音乐人最多曲数",
+        "help_per_artist": "单次挖掘中同一位音乐人最多入选几首。选 1 首可最大化乐队多样性，选 2 首可顺便多听一首验证风格。",
+        "disc_randomize": "🎲 范围内随机探索（每次新乐队）",
+        "help_disc_randomize": "开启后会在所选粉丝区间内随机拓展关联分支并打乱曲目顺序，避免每次都重复刷到同一批乐队；关闭则按粉丝最少顺序固定扫描。",
+        "disc_prefer_new": "🆕 优先从未听过的音乐人",
+        "help_disc_prefer_new": "已在偏好、对比或跳过记录中出现过的音乐人会自动往后排，优先展示完全陌生的新乐队。",
+        "btn_shuffle_seeds": "🎲 随机换一组种子",
+        "help_shuffle_seeds": "从你的偏好曲库（或所选类型）中随机抽取另外 4 组音乐人作为种子，探索全新的音乐角落。",
+        "seeds_shuffled_ok": "已切换为一组新的随机种子音乐人！",
+        "disc_source_label": "候选采集来源（评分与排名仍 100% 仅依据音频波形物理）",
+        "src_deezer_itunes": "🌐 Deezer + iTunes 补全（免费 · 免密钥）",
+        "src_listenbrainz_hybrid": "🧭 ListenBrainz + MusicBrainz 场景图谱 + Deezer/iTunes 音频（100% 免费 · 免密钥）",
+        "lb_range_label": "知名度探索范围（ListenBrainz 听众数）",
+        "help_lb_range": (
+            "基于开源 ListenBrainz 累计听众数（完全免费、无需密钥）：\n\n"
+            "• **0–500（超小众）：** 极少数地下与邪典乐队\n"
+            "• **500–10K（小众核心）：** 隐藏宝藏乐队最集中的区间\n"
+            "• **10K–50K（独立中坚）：** 流派代表与经典乐队\n"
+            "• **50K–200K（主流独立）：** 知名另类与大牌独立音乐人\n"
+            "• **200K–∞（不设上限）：** 全量按纯音频波形匹配度挖掘"
+        ),
+        "lb_scale_guide": "💡 ListenBrainz 参考：**0–500** 超小众 · **500–10K** 小众宝藏(推荐) · **10K–50K** 独立中坚 · **50K–200K** 主流独立 · **200K+** 传奇名盘",
+        "prefetch_msg": "⚡ 正在并行下载 {n} 首 30 秒试听音频...",
+        "lib_manage_hint": "📚 您收藏的偏好曲目、对比排除与跳过记录（含 YouTube 原曲直达）已移至上方 **标签 4（📚 我的收藏与偏好列表）** 集中查看。",
+        "lib_tab_intro": "集中管理您 👍 喜欢的偏好曲目、👎 对比排除与 ✖ 跳过记录，支持一键跳转 YouTube 听完整原曲或导出歌单文本。",
+        "lib_empty": "该列表目前还没有曲目。",
+        "lib_copy_header": "📋 复制偏好歌单文本 / 导出 TXT",
+        "lib_dl_txt": "⬇️ 导出偏好 TXT",
+        "lib_tab_fav": "👍 偏好曲目",
+        "lib_tab_con": "👎 对比排除",
+        "lib_tab_skip": "✖ 已跳过",
+        "lib_restore_btn": "恢复",
+        "src_lastfm_hybrid": "🧭 Last.fm 场景图谱 + Deezer/iTunes 音频（免费 API Key）",
+        "lastfm_key_label": "Last.fm API Key（仅当前会话使用 · 免费申请）",
+        "lastfm_key_placeholder": "在此粘贴 Last.fm API Key...",
+        "lastfm_key_help": "30秒免费申请: https://www.last.fm/api/account/create （也可在 Streamlit Secrets 配置 LASTFM_API_KEY 自动读取）",
+        "lastfm_key_needed": "使用 Last.fm 场景图谱需填入免费 API Key（[点此 30 秒免费申请](https://www.last.fm/api/account/create)），或切换到上方的 **Deezer + iTunes 补全** 免密钥使用。",
+        "lastfm_key_loaded": "✅ 已从服务器 Secrets / 环境变量自动加载 Last.fm API Key。",
+        "lastfm_api_err": "Last.fm API Key 无效或触发速率限制，请检查密钥。",
+        "audio_pref_label": "30秒试听音源优先级",
+        "audio_pref_dz": "Deezer 优先 + iTunes 补全（速度更快）",
+        "audio_pref_it": "iTunes 优先 + Deezer 补全（链接不过期 · 日系/独立覆盖全）",
+        "lastfm_range_label": "知名度探索范围（Last.fm 听众数）",
+        "help_lastfm_range": (
+            "Last.fm 听众数通常为 Deezer 粉丝数的 3–5 倍：\n\n"
+            "• **0–5K（超小众）：** 极少数地下与卧室独立乐队\n"
+            "• **5K–100K（小众核心）：** 隐藏宝藏乐队最集中的区间\n"
+            "• **100K–500K（独立中坚）：** 流派代表与经典乐队\n"
+            "• **500K–3M（主流独立）：** 知名另类与大牌音乐人\n"
+            "• **3M–∞（不设上限）：** 全量按纯音频波形匹配度挖掘"
+        ),
+        "lastfm_scale_guide": "💡 Last.fm 参考：**0–5K** 超小众 · **5K–100K** 小众宝藏(推荐) · **100K–500K** 独立中坚 · **500K–3M** 主流独立 · **3M+** 传奇名盘",
+        "pure_waveform_note": "🎛️ **纯波形判定原则不变：** ListenBrainz、MusicBrainz、Deezer 与 iTunes 仅用于收集 30 秒试听样本，最终匹配分与排序 **100% 由音频波形物理（Engine A & B）** 决定。",
         "scan_count": "最多分析曲数",
         "start_online": "🚀 开始挖掘小众曲目",
         "need_seed": "请至少输入 1 个种子音乐人或关键词。",
@@ -1062,6 +1389,15 @@ def get_mem_cache() -> Dict:
     return st.session_state.setdefault("track_mem_cache", {})
 
 
+def get_uploaded_tracks() -> Dict[str, List[Dict]]:
+    return st.session_state.setdefault("uploaded_tracks", {"refs": [], "contrast": []})
+
+
+def remove_uploaded_track(role: str, track_id: str) -> None:
+    up = get_uploaded_tracks()
+    up[role] = [x for x in up.get(role, []) if str(x.get("id", "")) != str(track_id)]
+
+
 def get_active_library() -> Dict[str, List[Dict]]:
     if IS_CLOUD:
         if "cloud_library" not in st.session_state:
@@ -1161,6 +1497,8 @@ def get_or_load_engine(force_reload: bool = False, fast_refit: bool = False) -> 
             fit_kwargs["fast_refit"] = fast_refit
         if "prev_best_C" in fit_params:
             fit_kwargs["prev_best_C"] = prev_c
+        if "uploaded_tracks" in fit_params:
+            fit_kwargs["uploaded_tracks"] = get_uploaded_tracks()
         engine.fit_from_workspace(BASE_DIR, **fit_kwargs)
         prog_placeholder.empty()
         st.session_state["engine"] = engine
@@ -1413,8 +1751,8 @@ def main() -> None:
         st.caption(t("page_sub", lang))
         if IS_CLOUD:
             st.caption(t("cloud_badge", lang))
-        if getattr(core, "CORE_VERSION", "old") != "3.9":
-            st.warning("⚠️ `echotaste_core.py` is outdated. Please upload the matching v3.9 `echotaste_core.py` too.")
+        if getattr(core, "CORE_VERSION", "old") != "4.2":
+            st.warning("⚠️ `echotaste_core.py` is outdated. Please upload the matching v4.2 `echotaste_core.py` too.")
         st.divider()
 
         if st.button(t("refresh_btn", lang), **BTN_STRETCH):
@@ -1466,10 +1804,11 @@ def main() -> None:
         st.info(t("sidebar_tip", lang))
         st.caption(t("deezer_attr", lang))
 
-    tab1, tab2, tab3 = st.tabs([
+    tab1, tab2, tab3, tab4 = st.tabs([
         t("tab_dna", lang),
         t("tab_discover", lang),
         t("tab_coach", lang),
+        t("tab_library", lang),
     ])
 
     # ==========================================================================
@@ -1499,20 +1838,36 @@ def main() -> None:
                     get_or_load_engine(force_reload=True, fast_refit=False)
                     st.rerun()
 
-        with st.expander(t("add_online_header", lang), expanded=not engine.is_fitted):
+        with st.expander(t("add_online_header", lang), expanded=True):
             # st.form allows pressing Enter immediately inside text_input to search!
             with st.form("tab1_search_form", border=False):
-                scol1, scol2 = st.columns([4, 1])
+                scol1, scol_src, scol2 = st.columns([3.3, 1.35, 0.95])
                 q = scol1.text_input("search_q", placeholder=t("search_placeholder", lang), label_visibility="collapsed")
+                search_src = scol_src.selectbox(
+                    "search_src",
+                    options=["hybrid", "deezer", "itunes"],
+                    format_func=lambda s: {
+                        "hybrid": t("search_src_hybrid", lang),
+                        "deezer": t("search_src_deezer", lang),
+                        "itunes": t("search_src_itunes", lang),
+                    }[s],
+                    label_visibility="collapsed",
+                )
                 submitted = scol2.form_submit_button(t("search_btn", lang), **SUBMIT_STRETCH)
             if submitted and q.strip():
                 with st.spinner("Searching..."):
-                    st.session_state["online_search_results"] = core.search_deezer_tracks(q.strip(), limit=8)
+                    if hasattr(core, "search_online_tracks"):
+                        st.session_state["online_search_results"] = core.search_online_tracks(
+                            q.strip(), limit=10, source=search_src
+                        )
+                    else:
+                        st.session_state["online_search_results"] = core.search_deezer_tracks(q.strip(), limit=8)
                     st.session_state["search_fetched_at"] = time.time()
 
             search_res = st.session_state.get("online_search_results", [])
+            has_dz_search = any(str(x.get("id", "")).isdigit() for x in search_res)
             search_age = time.time() - float(st.session_state.get("search_fetched_at", time.time()))
-            if search_res and search_age >= PREVIEW_TTL_SEC and hasattr(core, "refresh_deezer_previews"):
+            if has_dz_search and search_age >= PREVIEW_TTL_SEC and hasattr(core, "refresh_deezer_previews"):
                 if st.button(t("btn_refresh_previews", lang), key="refresh_search_previews"):
                     with st.spinner("Refreshing preview links..."):
                         n_sr = core.refresh_deezer_previews(search_res, max_items=len(search_res))
@@ -1530,7 +1885,10 @@ def main() -> None:
                     status_tag = f"  `{t('badge_liked', lang)}`"
                 elif item["id"] in con_ids_now:
                     status_tag = f"  `{t('badge_contrast', lang)}`"
-                r1.markdown(f"**{item['artist']}** — {item['title']}{status_tag}")
+                prov_lbl = "iTunes" if core.is_itunes_track_id(item.get("id", "")) else "Deezer"
+                yt_url = core.youtube_search_url(item.get("artist", ""), item.get("title", "")) if hasattr(core, "youtube_search_url") else ""
+                yt_md = f" &nbsp; [{t('yt_listen', lang)}]({yt_url})" if yt_url else ""
+                r1.markdown(f"**{item['artist']}** — {item['title']}  `{prov_lbl}`{status_tag}{yt_md}")
                 if item.get("preview"):
                     render_custom_audio_player(
                         r2, item["preview"], f"search_{item['id']}",
@@ -1552,6 +1910,55 @@ def main() -> None:
                         st.rerun()
                     else:
                         st.toast(t("already_added", lang))
+
+        with st.expander(t("upload_ref_header", lang), expanded=False):
+            st.caption(t("upload_ref_desc", lang))
+            up_files = st.file_uploader(
+                t("upload_label", lang),
+                type=["wav", "flac", "mp3", "m4a", "ogg"],
+                accept_multiple_files=True,
+                key="tab1_ref_uploader",
+            )
+            uc1, uc2 = st.columns([2.2, 1.5])
+            up_role = uc1.radio(
+                t("upload_ref_role", lang),
+                options=["refs", "contrast"],
+                format_func=lambda r: t("lib_tab_fav", lang) if r == "refs" else t("lib_tab_con", lang),
+                horizontal=True,
+                key="tab1_ref_upload_role",
+            )
+            if up_files and uc2.button(t("upload_ref_btn", lang), type="primary", key="tab1_ref_upload_btn", **BTN_STRETCH):
+                up_store = get_uploaded_tracks()
+                added_up = 0
+                failed_up = 0
+                prog_up = st.progress(0.0)
+                for idx_u, uf in enumerate(up_files, 1):
+                    prog_up.progress(idx_u / len(up_files), text=f"Analyzing: {uf.name}")
+                    raw_b = uf.getvalue()
+                    data_u, hn_u, art_u, tit_u = core.analyze_uploaded_bytes(
+                        raw_b, uf.name, engine.tdrc, make_hard_negs=(up_role == "refs")
+                    )
+                    if data_u is None:
+                        failed_up += 1
+                        continue
+                    uid = f"up_{int(time.time() * 1000)}_{idx_u}"
+                    disp_name = f"{art_u} - {tit_u}" if art_u else tit_u
+                    up_store[up_role].append({
+                        "id": uid,
+                        "name": disp_name,
+                        "artist": art_u,
+                        "title": tit_u,
+                        "data": data_u,
+                        "hard_neg_B": hn_u,
+                    })
+                    added_up += 1
+                prog_up.empty()
+                if failed_up > 0:
+                    st.warning(t("upload_ref_err", lang))
+                if added_up > 0:
+                    st.toast(t("upload_ref_ok", lang).format(n=added_up))
+                    get_or_load_engine(force_reload=True, fast_refit=False)
+                    st.rerun()
 
         if engine.is_fitted:
             st.subheader(t("dna_section", lang))
@@ -1597,50 +2004,7 @@ def main() -> None:
             show_map_labels = toggle_fn(t("map_show_labels", lang), value=True, key="map_show_labels_toggle")
             render_taste_map(engine, lang, show_labels=show_map_labels)
 
-            with st.expander(t("lib_manage", lang)):
-                lib = get_active_library()
-                mcol1, mcol2 = st.columns(2)
-                with mcol1:
-                    st.markdown(f"**👍 {t('fav_songs', lang)} ({len(engine.ref_tracks)})**")
-                    for tr in engine.ref_tracks:
-                        badge = t("online_tag", lang) if tr["source"] == "online" else t("local_tag", lang)
-                        lc1, lc2 = st.columns([4, 1])
-                        lc1.write(f"• {tr['name']}  `{badge}`")
-                        is_json_managed = (
-                            tr["source"] == "online"
-                            or any(x.get("path") == tr["id"] for x in lib.get("local_refs", []))
-                        )
-                        if is_json_managed:
-                            bucket = "online_refs" if tr["source"] == "online" else "local_refs"
-                            if lc2.button(t("remove_btn", lang), key=f"rm_r_{tr['id']}"):
-                                remove_from_active_library(bucket, tr["id"])
-                                get_or_load_engine(force_reload=True, fast_refit=True)
-                                st.rerun()
-                with mcol2:
-                    st.markdown(f"**👎 {t('con_songs', lang)} ({len(engine.contrast_tracks)})**")
-                    for tr in engine.contrast_tracks:
-                        badge = t("online_tag", lang) if tr["source"] == "online" else t("local_tag", lang)
-                        lc1, lc2 = st.columns([4, 1])
-                        lc1.write(f"• {tr['name']}  `{badge}`")
-                        is_json_managed = (
-                            tr["source"] == "online"
-                            or any(x.get("path") == tr["id"] for x in lib.get("local_contrast", []))
-                        )
-                        if is_json_managed:
-                            bucket = "online_contrast" if tr["source"] == "online" else "local_contrast"
-                            if lc2.button(t("remove_btn", lang), key=f"rm_c_{tr['id']}"):
-                                remove_from_active_library(bucket, tr["id"])
-                                get_or_load_engine(force_reload=True, fast_refit=True)
-                                st.rerun()
-
-                n_skipped = len(lib.get("dismissed", []))
-                if n_skipped > 0:
-                    st.divider()
-                    if st.button(t("clear_skipped_btn", lang).format(n=n_skipped), key="clear_skipped"):
-                        lib["dismissed"] = []
-                        save_active_library(lib)
-                        st.toast(t("cleared_skipped_msg", lang))
-                        st.rerun()
+            st.info(t("lib_manage_hint", lang))
 
     # ==========================================================================
     # TAB 2: Discover Hidden Gems (Enter-to-Run + Strict Dedup + Fast Live Re-Rank)
@@ -1670,50 +2034,206 @@ def main() -> None:
                 )
 
             st.divider()
-            eval_ids, eval_fps = core.collect_evaluated_sets(get_active_library(), engine)
+            active_lib_now = get_active_library()
+            eval_ids, eval_fps = core.collect_evaluated_sets(active_lib_now, engine)
+            seen_artists = (
+                core.collect_seen_artists(active_lib_now, engine)
+                if hasattr(core, "collect_seen_artists") else set()
+            )
 
             if disc_mode == "online":
-                sub_strategy = st.radio(
+                disc_source = st.radio(
+                    t("disc_source_label", lang),
+                    options=["deezer_itunes", "listenbrainz_hybrid"],
+                    format_func=lambda s: t("src_deezer_itunes", lang) if s == "deezer_itunes" else t("src_listenbrainz_hybrid", lang),
+                    horizontal=True,
+                )
+
+                audio_pref = "deezer_itunes"
+                if disc_source == "listenbrainz_hybrid":
+                    audio_pref = st.selectbox(
+                        t("audio_pref_label", lang),
+                        options=["deezer_itunes", "itunes_deezer"],
+                        format_func=lambda p: t("audio_pref_dz", lang) if p == "deezer_itunes" else t("audio_pref_it", lang),
+                    )
+                st.caption(t("pure_waveform_note", lang))
+
+                st_c1, st_c2 = st.columns([3.4, 1.3])
+                sub_strategy = st_c1.radio(
                     t("online_sub", lang),
                     options=["artists", "keywords"],
                     format_func=lambda s: t("online_artist", lang) if s == "artists" else t("online_kw", lang),
                     horizontal=True,
                 )
+
+                # Track seed scope so switching target_vibe or library size refreshes defaults,
+                # while clicking 🎲 Shuffle Seeds swaps to fresh random artists cleanly.
+                seed_scope = (target_arch_id, len(engine.ref_tracks))
+                if st.session_state.get("disc_seed_scope") != seed_scope:
+                    st.session_state["disc_seed_scope"] = seed_scope
+                    st.session_state["disc_seed_list"] = engine.suggest_seed_artists(
+                        target_archetype_id=target_arch_id, max_artists=4
+                    )
+                    st.session_state["disc_seed_ver"] = int(st.session_state.get("disc_seed_ver", 0)) + 1
+
+                if sub_strategy == "artists":
+                    if st_c2.button(
+                        t("btn_shuffle_seeds", lang),
+                        help=t("help_shuffle_seeds", lang),
+                        key="btn_shuffle_seeds",
+                        **BTN_STRETCH,
+                    ):
+                        prev_seeds = set(st.session_state.get("disc_seed_list", []))
+                        suggest_params = inspect.signature(engine.suggest_seed_artists).parameters
+                        if "randomize" in suggest_params:
+                            fresh_seeds = engine.suggest_seed_artists(
+                                target_archetype_id=target_arch_id,
+                                max_artists=4,
+                                randomize=True,
+                                exclude_artists=prev_seeds,
+                            )
+                        else:
+                            fresh_seeds = engine.suggest_seed_artists(
+                                target_archetype_id=target_arch_id, max_artists=4
+                            )
+                        st.session_state["disc_seed_list"] = fresh_seeds
+                        st.session_state["disc_seed_ver"] = int(st.session_state.get("disc_seed_ver", 0)) + 1
+                        st.toast(t("seeds_shuffled_ok", lang))
+                        st.rerun()
+
                 with st.form("online_disc_form", border=False):
-                    oc1, oc2, oc3 = st.columns([3.0, 1.5, 1.1])
+                    r1_c1, r1_c2 = st.columns([3.3, 1.3])
                     if sub_strategy == "artists":
-                        suggested = engine.suggest_seed_artists(target_archetype_id=target_arch_id, max_artists=4)
-                        default_seeds = ", ".join(suggested)
-                        seeds_raw = oc1.text_input(
+                        default_seeds = ", ".join(st.session_state.get("disc_seed_list", []))
+                        seed_ver = int(st.session_state.get("disc_seed_ver", 0))
+                        seeds_raw = r1_c1.text_input(
                             t("seed_input", lang),
                             value=default_seeds,
                             placeholder=t("seed_placeholder", lang),
-                            key=f"seed_input_{target_arch_id}_{len(engine.ref_tracks)}",
-                        )
-                        max_fans = oc2.slider(
-                            t("max_fans", lang),
-                            min_value=5000, max_value=250000, value=60000, step=5000,
-                            help=t("help_max_fans", lang),
+                            key=f"seed_input_{target_arch_id}_{len(engine.ref_tracks)}_{seed_ver}",
                         )
                     else:
-                        kw_raw = oc1.text_input(t("kw_input", lang), value="shoegaze, dream pop, ethereal wave")
-                        max_fans = 80000
-                    max_n = oc3.slider(t("scan_count", lang), min_value=10, max_value=50, value=24, step=2)
-                    run_online_btn = st.form_submit_button(t("start_online", lang), type="primary")
+                        kw_raw = r1_c1.text_input(t("kw_input", lang), value="shoegaze, dream pop, ethereal wave")
+
+                    max_per_artist = r1_c2.slider(
+                        t("per_artist_label", lang),
+                        min_value=1, max_value=3, value=2, step=1,
+                        help=t("help_per_artist", lang),
+                    )
+
+                    if disc_source == "listenbrainz_hybrid":
+                        r2_c1, r2_c2 = st.columns([3.3, 1.3])
+                        fan_range = r2_c1.select_slider(
+                            t("lb_range_label", lang),
+                            options=LISTENBRAINZ_STOPS,
+                            value=(100, 50_000),
+                            format_func=lambda v: _fmt_fan_stop(v, lang),
+                            help=t("help_lb_range", lang),
+                        )
+                        max_n = r2_c2.slider(t("scan_count", lang), min_value=8, max_value=50, value=16, step=2)
+                        st.caption(t("lb_scale_guide", lang))
+                    elif sub_strategy == "artists":
+                        r2_c1, r2_c2 = st.columns([3.3, 1.3])
+                        fan_range = r2_c1.select_slider(
+                            t("fan_range_label", lang),
+                            options=FAN_STOPS,
+                            value=(300, 100_000),
+                            format_func=lambda v: _fmt_fan_stop(v, lang),
+                            help=t("help_fan_range", lang),
+                        )
+                        max_n = r2_c2.slider(t("scan_count", lang), min_value=8, max_value=50, value=16, step=2)
+                        st.caption(t("fan_scale_guide", lang))
+                    else:
+                        fan_range = (300, 100_000)
+                        max_n = st.slider(t("scan_count", lang), min_value=8, max_value=50, value=16, step=2)
+
+                    r3_c1, r3_c2, r3_c3 = st.columns([1.6, 1.6, 1.4])
+                    randomize_opt = r3_c1.checkbox(
+                        t("disc_randomize", lang), value=True, help=t("help_disc_randomize", lang)
+                    )
+                    prefer_new_opt = r3_c2.checkbox(
+                        t("disc_prefer_new", lang), value=True, help=t("help_disc_prefer_new", lang)
+                    )
+                    run_online_btn = r3_c3.form_submit_button(
+                        t("start_online", lang), type="primary", **SUBMIT_STRETCH
+                    )
 
                 if run_online_btn:
-                    if sub_strategy == "artists":
+                    lfm_err = ""
+                    if disc_source == "listenbrainz_hybrid":
+                        min_l = int(fan_range[0]) if fan_range[0] is not None else 0
+                        max_l = int(fan_range[1]) if fan_range[1] is not None else None
+                        if sub_strategy == "artists":
+                            seeds = [s.strip() for s in seeds_raw.split(",") if s.strip()]
+                            if not seeds:
+                                st.warning(t("need_seed", lang))
+                                cands = []
+                            else:
+                                status_box = st.empty()
+                                cands = core.gather_by_listenbrainz_similar(
+                                    seeds,
+                                    min_listeners=min_l,
+                                    max_listeners=max_l,
+                                    max_candidates=max_n,
+                                    max_per_artist=max_per_artist,
+                                    randomize=randomize_opt,
+                                    prefer_new_artists=prefer_new_opt,
+                                    prefer_audio=audio_pref,
+                                    seen_artists=seen_artists,
+                                    exclude_ids=eval_ids,
+                                    exclude_fps=eval_fps,
+                                    status_cb=lambda m: status_box.info(m),
+                                )
+                                status_box.empty()
+                        else:
+                            kws = [k.strip() for k in kw_raw.split(",") if k.strip()]
+                            if not kws:
+                                st.warning(t("need_seed", lang))
+                                cands = []
+                            else:
+                                status_box = st.empty()
+                                cands = core.gather_by_listenbrainz_tags(
+                                    kws,
+                                    min_listeners=min_l,
+                                    max_listeners=max_l,
+                                    max_candidates=max_n,
+                                    max_per_artist=max_per_artist,
+                                    randomize=randomize_opt,
+                                    prefer_new_artists=prefer_new_opt,
+                                    prefer_audio=audio_pref,
+                                    seen_artists=seen_artists,
+                                    exclude_ids=eval_ids,
+                                    exclude_fps=eval_fps,
+                                    status_cb=lambda m: status_box.info(m),
+                                )
+                                status_box.empty()
+                    elif sub_strategy == "artists":
                         seeds = [s.strip() for s in seeds_raw.split(",") if s.strip()]
                         if not seeds:
                             st.warning(t("need_seed", lang))
                             cands = []
                         else:
+                            min_f = int(fan_range[0]) if fan_range[0] is not None else 0
+                            max_f = int(fan_range[1]) if fan_range[1] is not None else None
                             status_box = st.empty()
-                            cands = core.gather_obscure_by_artists_balanced(
-                                seeds, min_fans=200, max_fans=max_fans, max_candidates=max_n,
-                                exclude_ids=eval_ids, exclude_fps=eval_fps,
+                            g_params = inspect.signature(core.gather_obscure_by_artists_balanced).parameters
+                            g_kwargs: Dict[str, Any] = dict(
+                                min_fans=min_f,
+                                max_fans=max_f if max_f is not None else 100_000_000,
+                                max_candidates=max_n,
+                                exclude_ids=eval_ids,
+                                exclude_fps=eval_fps,
                                 status_cb=lambda m: status_box.info(m),
                             )
+                            if "max_per_artist" in g_params:
+                                g_kwargs["max_fans"] = max_f
+                                g_kwargs["max_per_artist"] = max_per_artist
+                                g_kwargs["randomize"] = randomize_opt
+                                g_kwargs["prefer_new_artists"] = prefer_new_opt
+                                g_kwargs["seen_artists"] = seen_artists
+                            if "itunes_fallback" in g_params:
+                                g_kwargs["itunes_fallback"] = True
+                            cands = core.gather_obscure_by_artists_balanced(seeds, **g_kwargs)
                             status_box.empty()
                     else:
                         kws = [k.strip() for k in kw_raw.split(",") if k.strip()]
@@ -1722,21 +2242,45 @@ def main() -> None:
                             cands = []
                         else:
                             with st.spinner("Searching tracks..."):
-                                cands = core.gather_obscure_by_keywords(
-                                    kws, max_candidates=max_n, exclude_ids=eval_ids, exclude_fps=eval_fps
+                                kw_params = inspect.signature(core.gather_obscure_by_keywords).parameters
+                                kw_kwargs: Dict[str, Any] = dict(
+                                    max_candidates=max_n,
+                                    exclude_ids=eval_ids,
+                                    exclude_fps=eval_fps,
                                 )
+                                if "max_per_artist" in kw_params:
+                                    kw_kwargs["max_per_artist"] = max_per_artist
+                                    kw_kwargs["randomize"] = randomize_opt
+                                    kw_kwargs["prefer_new_artists"] = prefer_new_opt
+                                    kw_kwargs["seen_artists"] = seen_artists
+                                if "include_itunes" in kw_params:
+                                    kw_kwargs["include_itunes"] = True
+                                cands = core.gather_obscure_by_keywords(kws, **kw_kwargs)
 
                     if not cands:
-                        if (sub_strategy == "artists" and seeds_raw.strip()) or (sub_strategy == "keywords" and kw_raw.strip()):
+                        if not lfm_err and (
+                            (sub_strategy == "artists" and seeds_raw.strip())
+                            or (sub_strategy == "keywords" and kw_raw.strip())
+                        ):
                             st.warning(t("no_new_online", lang))
                     else:
+                        mcache = get_mem_cache()
+                        prefetched: Dict[str, bytes] = {}
+                        if hasattr(core, "prefetch_preview_bytes"):
+                            with st.spinner(t("prefetch_msg", lang).format(n=len(cands))):
+                                prefetched = core.prefetch_preview_bytes(
+                                    cands, CACHE_DIR, mem_cache=mcache, max_workers=4
+                                )
                         prog = st.progress(0.0)
                         results = []
-                        mcache = get_mem_cache()
+                        lp_params = inspect.signature(core.load_or_compute_preview_track).parameters
                         for i, c in enumerate(cands, 1):
                             prog.progress(i / len(cands), text=f"({i}/{len(cands)}) {c['artist']} - {c['title']}")
+                            lp_kw: Dict[str, Any] = {"mem_cache": mcache}
+                            if "prefetched_bytes" in lp_params:
+                                lp_kw["prefetched_bytes"] = prefetched.get(str(c["id"]))
                             data, _, _ = core.load_or_compute_preview_track(
-                                c["id"], c["preview"], CACHE_DIR, engine.tdrc, mem_cache=mcache
+                                c["id"], c["preview"], CACHE_DIR, engine.tdrc, **lp_kw
                             )
                             if data is None:
                                 continue
@@ -1822,11 +2366,12 @@ def main() -> None:
             if results or has_undo:
                 st.divider()
                 has_online_res = any(r.get("mode") == "online" for r in results)
+                has_dz_res = any(r.get("mode") == "online" and str(r.get("id", "")).isdigit() for r in results)
                 disc_age = time.time() - float(st.session_state.get("disc_fetched_at", time.time()))
-                if has_online_res and disc_age >= PREVIEW_TTL_SEC:
+                if has_dz_res and disc_age >= PREVIEW_TTL_SEC:
                     st.warning(t("preview_stale_warn", lang))
 
-                if has_online_res:
+                if has_dz_res:
                     rh1, rh_ref, rh_undo, rh2 = st.columns([2.2, 1.25, 1.15, 1.15])
                 else:
                     rh1, rh_undo, rh2 = st.columns([2.6, 1.3, 1.3])
@@ -1883,7 +2428,19 @@ def main() -> None:
                     for rank_i, r in enumerate(results[:top_n], 1):
                         with st.container(border=True):
                             col_info, col_play, col_fb = st.columns([3.0, 2.2, 1.9])
-                            fan_badge = f" · 👥 {r['fans']:,}" if r.get("fans", -1) >= 0 else ""
+                            fan_ico = "👂" if r.get("fans_kind") == "listeners" else "👥"
+                            fan_badge = f" · {fan_ico} {r['fans']:,}" if r.get("fans", -1) >= 0 else ""
+                            if r.get("mode") == "online":
+                                p_tag = "iTunes" if core.is_itunes_track_id(r.get("id", "")) else "Deezer"
+                                g_src = r.get("graph_source", "")
+                                if g_src == "listenbrainz":
+                                    src_tag = f" · LB→{p_tag}"
+                                elif g_src == "lastfm":
+                                    src_tag = f" · Last.fm→{p_tag}"
+                                else:
+                                    src_tag = f" · {p_tag}"
+                            else:
+                                src_tag = ""
                             delta = float(r.get("score_delta", 0.0))
                             if delta >= 0.5:
                                 delta_badge = f" &nbsp; :green[▲+{delta:.1f}]"
@@ -1895,7 +2452,7 @@ def main() -> None:
                             col_info.markdown(
                                 f"**#{rank_i} &nbsp; {r['artist']} — {r['title']}**  "
                                 f"`{r['total_score']:.1f}%`{delta_badge} &nbsp; "
-                                f"*(Type {r['best_arch_id']} · {r['est_bpm']} BPM{fan_badge})*"
+                                f"*(Type {r['best_arch_id']} · {r['est_bpm']} BPM{fan_badge}{src_tag})*"
                             )
                             dna = r["dna"]
                             col_info.caption(
@@ -1920,8 +2477,14 @@ def main() -> None:
                                         volume=p_vol,
                                         gain_db=p_db,
                                     )
+                                yt_u = core.youtube_search_url(r.get("artist", ""), r.get("title", "")) if hasattr(core, "youtube_search_url") else ""
+                                links_parts = []
+                                if yt_u:
+                                    links_parts.append(f"[{t('yt_listen', lang)}]({yt_u})")
                                 if r.get("link"):
-                                    col_play.markdown(f"[{t('open_link', lang)}]({r['link']})")
+                                    links_parts.append(f"[{t('open_link', lang)}]({r['link']})")
+                                if links_parts:
+                                    col_play.markdown(" &nbsp;·&nbsp; ".join(links_parts))
                             else:
                                 play_key = f"play_loc_{r['id']}"
                                 if col_play.button(t("load_local_audio", lang), key=play_key, **BTN_STRETCH):
@@ -1930,6 +2493,9 @@ def main() -> None:
                                     fp = Path(r["path"])
                                     if fp.exists():
                                         col_play.audio(fp.read_bytes())
+                                yt_u = core.youtube_search_url(r.get("artist", ""), r.get("title", "")) if hasattr(core, "youtube_search_url") else ""
+                                if yt_u:
+                                    col_play.markdown(f"[{t('yt_listen', lang)}]({yt_u})")
 
                             fb_item = (
                                 {
@@ -2213,6 +2779,141 @@ def main() -> None:
                         }
                         for bk, val in sorted(res["bank_attr"].items(), key=lambda kv: kv[1]):
                             st.write(f"• {bank_labels.get(bk, bk)}: `{val:+.2f}`")
+
+
+    # ==========================================================================
+    # TAB 4: Dedicated Saved & Taste Library (Favorites / Contrast / Skipped + YouTube)
+    # ==========================================================================
+    with tab4:
+        st.caption(t("lib_tab_intro", lang))
+        lib_now = get_active_library()
+        n_fav = len(engine.ref_tracks)
+        n_con = len(engine.contrast_tracks)
+        n_skip = len(lib_now.get("dismissed", []))
+
+        # Map each ref track index -> Vibe Type ID for clear badges
+        idx_to_arch: Dict[int, Dict] = {}
+        for a in engine.archetypes:
+            for mi in a["member_indices"]:
+                idx_to_arch[mi] = a
+
+        lt1, lt2, lt3 = st.tabs([
+            f"{t('lib_tab_fav', lang)} ({n_fav})",
+            f"{t('lib_tab_con', lang)} ({n_con})",
+            f"{t('lib_tab_skip', lang)} ({n_skip})",
+        ])
+
+        with lt1:
+            if not engine.ref_tracks:
+                st.info(t("lib_empty", lang))
+            else:
+                txt_lines = [tr["name"] for tr in engine.ref_tracks]
+                txt_payload = "\n".join(txt_lines)
+                with st.expander(t("lib_copy_header", lang), expanded=False):
+                    st.code(txt_payload, language="text")
+                    st.download_button(
+                        t("lib_dl_txt", lang),
+                        data=txt_payload.encode("utf-8"),
+                        file_name=f"echotaste_favorites_{time.strftime('%Y%m%d')}.txt",
+                        mime="text/plain",
+                    )
+
+                for tr_i, tr in enumerate(engine.ref_tracks):
+                    src = tr.get("source", "online")
+                    if src == "upload":
+                        badge = t("upload_tag", lang)
+                    elif src == "local":
+                        badge = t("local_tag", lang)
+                    else:
+                        badge = "iTunes" if core.is_itunes_track_id(tr.get("id", "")) else "Deezer"
+                    arch_obj = idx_to_arch.get(tr_i)
+                    type_badge = f" · `Type {arch_obj['id']}`" if arch_obj else ""
+                    yt_u = core.youtube_search_url(tr.get("name", ""), "") if hasattr(core, "youtube_search_url") else ""
+
+                    c_nm, c_yt, c_rm = st.columns([4.2, 1.3, 0.9])
+                    c_nm.markdown(f"**{tr_i + 1}.** {tr['name']} &nbsp; `{badge}`{type_badge}")
+                    link_items = []
+                    if yt_u:
+                        link_items.append(f"[{t('yt_listen', lang)}]({yt_u})")
+                    if tr.get("link"):
+                        link_items.append(f"[{t('open_link', lang)}]({tr['link']})")
+                    if link_items:
+                        c_yt.markdown(" · ".join(link_items))
+
+                    is_removable = (
+                        src in ("online", "upload")
+                        or any(x.get("path") == tr["id"] for x in lib_now.get("local_refs", []))
+                    )
+                    if is_removable and c_rm.button(t("remove_btn", lang), key=f"t4_rm_r_{tr['id']}_{tr_i}", **BTN_STRETCH):
+                        if src == "upload":
+                            remove_uploaded_track("refs", tr["id"])
+                        else:
+                            bkt = "online_refs" if src == "online" else "local_refs"
+                            remove_from_active_library(bkt, tr["id"])
+                        get_or_load_engine(force_reload=True, fast_refit=True)
+                        st.rerun()
+
+        with lt2:
+            if not engine.contrast_tracks:
+                st.info(t("lib_empty", lang))
+            else:
+                for tr_i, tr in enumerate(engine.contrast_tracks):
+                    src = tr.get("source", "online")
+                    if src == "upload":
+                        badge = t("upload_tag", lang)
+                    elif src == "local":
+                        badge = t("local_tag", lang)
+                    else:
+                        badge = "iTunes" if core.is_itunes_track_id(tr.get("id", "")) else "Deezer"
+                    yt_u = core.youtube_search_url(tr.get("name", ""), "") if hasattr(core, "youtube_search_url") else ""
+
+                    c_nm, c_yt, c_rm = st.columns([4.2, 1.3, 0.9])
+                    c_nm.markdown(f"**{tr_i + 1}.** {tr['name']} &nbsp; `{badge}`")
+                    link_items = []
+                    if yt_u:
+                        link_items.append(f"[{t('yt_listen', lang)}]({yt_u})")
+                    if tr.get("link"):
+                        link_items.append(f"[{t('open_link', lang)}]({tr['link']})")
+                    if link_items:
+                        c_yt.markdown(" · ".join(link_items))
+
+                    is_removable = (
+                        src in ("online", "upload")
+                        or any(x.get("path") == tr["id"] for x in lib_now.get("local_contrast", []))
+                    )
+                    if is_removable and c_rm.button(t("remove_btn", lang), key=f"t4_rm_c_{tr['id']}_{tr_i}", **BTN_STRETCH):
+                        if src == "upload":
+                            remove_uploaded_track("contrast", tr["id"])
+                        else:
+                            bkt = "online_contrast" if src == "online" else "local_contrast"
+                            remove_from_active_library(bkt, tr["id"])
+                        get_or_load_engine(force_reload=True, fast_refit=True)
+                        st.rerun()
+
+        with lt3:
+            skipped_list = lib_now.get("dismissed", [])
+            if not skipped_list:
+                st.info(t("lib_empty", lang))
+            else:
+                if st.button(t("clear_skipped_btn", lang).format(n=len(skipped_list)), key="t4_clear_skipped"):
+                    lib_now["dismissed"] = []
+                    save_active_library(lib_now)
+                    st.toast(t("cleared_skipped_msg", lang))
+                    st.rerun()
+                st.divider()
+                for sk_i, sk in enumerate(skipped_list):
+                    art_s = sk.get("artist", "").strip()
+                    tit_s = sk.get("title", "").strip()
+                    disp = f"{art_s} — {tit_s}".strip(" —") or str(sk.get("id", ""))
+                    yt_u = core.youtube_search_url(art_s, tit_s) if (art_s or tit_s) and hasattr(core, "youtube_search_url") else ""
+
+                    c_nm, c_yt, c_rm = st.columns([4.2, 1.3, 0.9])
+                    c_nm.write(f"• {disp}")
+                    if yt_u:
+                        c_yt.markdown(f"[{t('yt_listen', lang)}]({yt_u})")
+                    if c_rm.button(t("lib_restore_btn", lang), key=f"t4_rs_sk_{sk.get('id', sk_i)}_{sk_i}", **BTN_STRETCH):
+                        remove_from_active_library("dismissed", str(sk.get("id", "")))
+                        st.rerun()
 
 
 if __name__ == "__main__":
