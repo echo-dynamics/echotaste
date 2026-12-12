@@ -1,4 +1,4 @@
-# 🎧 EchoTaste v4.2
+# 🎧 EchoTaste v4.3
 
 [한국어](README.md) | [English](README_EN.md) | **日本語** | [中文 (简体)](README_ZH.md)
 
