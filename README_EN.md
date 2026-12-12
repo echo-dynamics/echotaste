@@ -1,96 +1,85 @@
-# 🎧 EchoTaste v3.7
+# 🎧 EchoTaste v4.2
 
 [한국어](README.md) | **English** | [日本語](README_JA.md) | [中文 (简体)](README_ZH.md)
 
-**Physics-Based Personal Sound DNA Map · Obscure Gem Discovery · Demo Mix & Arrangement Coach**
-
-EchoTaste is a lightweight audio analysis and music discovery tool that models your listening taste purely from **physical sound properties** (EQ balance, stereo width, transient punch, reverb density, and temporal texture)—without relying on genre tags or mainstream listening logs (collaborative filtering). It is especially well-suited for texture-driven genres such as Shoegaze, Dream Pop, IDM, Ambient, and Post-Rock, helping you uncover underground bands/albums and polish your own demo mixes.
-
-* **Full 4-Language UI:** 한국어 · English · 日本語 · 中文 (简体)
-* **Zero-Install Cloud Web App & 100% Offline Local Mode**
-* **No Login Required:** Back up and restore your favorites, contrast set, and skipped history with a single JSON file
+> **A personal audio physics engine that maps your Sound DNA, discovers underground gems purely from waveforms (zero genre tags or listening-log bias), and coaches your demo mixes & arrangements.**
 
 ---
 
-## ✨ Key Features
+## ✨ Key Features (4-Tab Workspace)
 
-### 1. 🧬 My Sound DNA & 2D Taste Map
-* **4-Axis Sonic DNA:** Intuits your sound across Texture Density, Stereo Space, Groove & Punch, and Brightness (smooth sigmoid 0–100 scale).
-* **Automatic Vibe Clustering:** Uses silhouette-optimized K-Means to separate your library into 2–4 distinct sonic archetypes without any genre tags.
-* **2D Sound Taste Map (PCA):** Compresses 37 physical audio metrics into two non-overlapping principal sound axes.
-* **Instant Start Without Local Files:** Load a 1-click starter preset (Shoegaze / IDM / Indie) or search songs (Enter-key supported) to build your profile in 10 seconds.
+### 1. 🧬 My Sound DNA (Taste Map & Multi-Source Builder)
+* **1-Click Starter Presets:** Try EchoTaste in 10 seconds with built-in Shoegaze/Dream Pop, IDM/Ambient, or Indie/Art Rock presets (6 tracks each).
+* **Hybrid Track Search (`Deezer + Apple iTunes`):** Structured `Artist - Title` matching across Deezer and Apple iTunes (30s M4A, great for JP/KR/indie catalogs missing from Deezer). *(Enter artist or track names, not YouTube URLs.)*
+* **Upload Your Own Audio Files (Web & Local):** Upload WAV / FLAC / MP3 / M4A files directly into your Favorites or Contrast set. Only numerical acoustic features are extracted; original audio files are deleted immediately.
+* **4-Axis Sound DNA & Auto Vibe Types:** Visualizes **Texture Density**, **Stereo Space**, **Groove & Punch**, and **Brightness**, and automatically clusters your library into 2–4 distinct Vibe Types based solely on sonic physics — even splitting songs by the same artist into different sound clusters.
+* **Interactive 2D Taste Map (PCA):** Automatically pairs X and Y axes to two distinct sound traits with a track-label toggle for clean browsing on large libraries.
 
-### 2. 🧭 Obscure-First Discovery
-* **Underground-First Online Digging:** Traverses a 2-hop related artist graph from your seed artists, filtering out mainstream acts and re-ranking obscure tracks by your Sound DNA.
-* **Fast Local Folder Scan (Local Mode Only):** Rapidly scans your local music folders using 3-point (25% / 50% / 75%) 30-second sampling.
-* **Live Active Learning & Deduplication:** Clicking `👍 Like` or `👎 Pass` re-ranks remaining candidates in real time. Already-evaluated or skipped (`✖`) tracks are tracked by normalized `(artist, title)` fingerprints so they never reappear.
+### 2. 🧭 Discover Hidden Gems (Obscure-First Multi-Source Discovery)
+* **100% Free, Zero-Key Discovery Sources:**
+  * **🌐 Deezer + iTunes Fallback:** Balanced 2-hop related-artist exploration with automatic Apple iTunes 30s M4A fallback when Deezer previews are unavailable.
+  * **🧭 ListenBrainz + MusicBrainz Scene Graph + Deezer/iTunes Audio:** Open-source collaborative 2-hop scene graph and tag exploration with listener-count filtering.
+* **Pure Waveform Principle:** External APIs are used strictly to gather candidate bands and 30s audio previews. **Final match scores and rankings are 100% pure audio waveform physics** (Engine A 55% + Engine B 45%).
+* **Fine-Grained Discovery Controls:** Log-scale two-sided popularity range slider (`0 – ∞`), Max Tracks per Artist (`1–3`), Randomize Within Range, Prioritize Unheard Artists, and `🎲 Shuffle Seeds`.
+* **Smooth Listening UX:** 4-thread parallel 30s preview prefetching (~2x faster), **`-16 LUFS` Auto-Level Playback**, automatic/manual preview link refresh, live re-ranking + Undo + persistent deduplication, one-click **`▶ YouTube ↗`** full-song links on every card, and CSV export.
+* **Local Folder Fast Scan (Local Mode):** Samples 30s (3 × 10s at 25%/50%/75%) per track across local folders to unearth forgotten gems in your hard drive.
 
 ### 3. 🎚️ Demo Mix & Arrangement Coach
-* **Second-by-Second Match Timeline:** Tracks sonic alignment from 0s to the end in 8-second windows (4-second hop), automatically excluding quiet intro/outro fades from overall averages.
-* **Mix vs. Arrangement Cross-Diagnosis (`🎛️ Mixing` / `🎹 Arrangement` / `⚠️ Phase & Mono`):** Cross-checks spectral deviations against `Spectral_Entropy`, `SideRatio`, `Percussive_Ratio`, and `Harmonic_Change_Rate` to distinguish EQ/compression issues from missing instrument layers.
-* **Arrangement Energy Arc Diagnosis:** Splits the active body into early/mid/late thirds to check dynamic lift, build-up headroom, and early layer saturation.
-* **Low-End Phase & Mono Guard:** Monitors `Sub / Bass ICCC` across the entire track to flag phase cancellation risks with one-click jump playback.
-* **Top-3 Focus Spots:** Highlights the 3 weakest sections with exact time ranges, section-specific mix/arrangement prescriptions, and instant audio jump buttons.
+* **Second-by-Second Match Timeline:** Evaluates your full track (excluding quiet intro/outro fades) and highlights the Top-3 weakest spots with click-to-jump audio playback.
+* **Mix vs. Arrangement Cross-Diagnosis:** Cross-checks spectral level deviations against `Spectral Entropy`, stereo width, and harmonic motion to distinguish `🎛️ Mixing` fixes from `🎹 Arrangement` layer gaps.
+* **Arrangement Energy Arc & Low-End Phase Guard:** Evaluates dynamic progression across sections and scans Sub/Bass stereo correlation (`ICCC`) to catch mono phase cancellation risks.
+* **6-Band EQ Corridor Chart:** Compares your mix directly against your target Vibe Type's P<sub>25</sub>–P<sub>75</sub> sweet spot.
+
+### 4. 📚 My Saved List
+* Dedicated tab to manage `👍 Favorites`, `👎 Contrast`, and `✖ Skipped` tracks with Vibe Type badges, source tags (`Deezer` / `iTunes` / `Local` / `Upload`), one-click `▶ YouTube ↗` links, delete/restore actions, and `.txt` playlist copy/export.
 
 ---
 
-## ⚙️ Dual-Engine Architecture
+## 🧠 Dual-Engine Audio Physics Architecture
 
-| Component | Engine A (Tone & Space Balance) | Engine B (Temporal Flow & Texture) |
-| :--- | :--- | :--- |
-| **Core Principle** | Non-parametric statistical geometry (per-vibe corridor $P_{25}\text{–}P_{75}$) | Asymmetric trap-dynamics reservoir ($\tau_{\text{up}} \ll \tau_{\text{down}}$) + regularized linear readout + diagonal Mahalanobis proximity |
-| **Input** | 37 physical psychoacoustic metrics (`CLR_dB`, `SideRatio`, `ICCC`, `Flatness`, `ModDepth`, `HCR`, `Spectral_Entropy`, etc.) | Static-EQ & mono-invariant 14-channel AC-coupled temporal envelopes (3 timescales: 5–25ms / 30–200ms / 0.15–2s) |
-| **Fairness & Validation** | Stage 0 standardizes all audio to 44.1 kHz stereo, 16 kHz zero-phase LPF, and `-14 LUFS` to remove codec/loudness bias | Leak-proof Track-Group CV + 6 synthetic mixing defects (hard negatives) |
-
----
-
-## 🔒 Privacy, Demo Protection & Copyright
-
-Your unreleased demos and personal audio files are handled with strict privacy:
-
-* **Cloud Web Version:**
-  * Uploaded demo files in Tab 3 are **immediately deleted** from temporary storage (`TemporaryDirectory`) right after feature extraction.
-  * Your tracks are **never stored permanently on the server, never viewed by the developer, and never used for AI training.**
-  * Audio used for section-jump playback stays only in your isolated browser session memory (`st.session_state`) and disappears on refresh or tab close.
-  * Your taste profile is not stored on the server—use **`💾 Backup / Restore Profile`** in the sidebar to save/load your JSON file anytime.
-* **Local PC Mode (100% Offline Demo Coaching):**
-  * Tab 3 demo analysis and `references/` · `contrast/` · `demo/` folder scans run **100% locally on your machine** with zero external uploads.
-  * External requests are only made to the public Deezer API when using Online Search or Online Discovery.
-* **External Metadata & Copyright:**
-  * 30-second previews and track metadata are provided via the [Deezer Public API](https://developers.deezer.com/), played through a custom streaming player with right-click download disabled.
-  * `.gitignore` is configured to prevent local audio files and personal profile JSONs from being accidentally committed.
+| Stage / Engine | Weight (Discovery / Coach) | Core Mechanism |
+| :--- | :---: | :--- |
+| **Stage 0 (Normalization)** | Shared | 44.1 kHz stereo · 6th-order 16 kHz Butterworth LPF · `-14 LUFS` integrated loudness normalization (eliminates loudness & codec bias) |
+| **Engine A (Explicit Psychoacoustics)** | 55% / 60% | 37 physical descriptors (6-band CLR EQ, M/S SideRatio, ICCC phase correlation, Spectral Flatness, Modulation Depth, HPSS Percussive Ratio, Crest Factor, Spectral Flux, Harmonic Change Rate, Spectral Entropy) + Non-parametric IQR Corridor (P<sub>25</sub>–P<sub>75</sub>) |
+| **Engine B (Temporal Dynamics)** | 45% / 40% | Continuous Dual-Clock Asymmetric Trap-Dynamics Reservoir (τ<sub>up</sub> ≪ τ<sub>down</sub>: Fast 5–25ms / Mid 30–200ms / Slow 0.15–2s / Beat-Gated) + 6 synthetic mix defect hard negatives + Track-Grouped Cross-Validation (Group CV) + Diagonal Mahalanobis proximity |
 
 ---
 
-## 🚀 Local Installation & Quick Start
+## 🔒 Privacy & Cloud Persistence
 
-1. **Clone & install dependencies**
-   ```bash
-   git clone https://github.com/echo-dynamics/echotaste.git
-   cd echotaste
-   python -m pip install -r requirements.txt
-   ```
-   *(Ensure `ffmpeg` or `libsndfile` is available on your system for MP3/M4A/FLAC decoding.)*
-
-2. **Run the app**
-   ```bash
-   python -m streamlit run app.py
-   ```
-   Open `http://localhost:8501` in your browser.
-
-3. **(Optional) Local Folders**
-   * `references/` — Your favorite reference tracks (FLAC, WAV, MP3, M4A, OGG)
-   * `contrast/` — Tracks that don't quite click for you
-   * `demo/` — Your own demo tracks to diagnose in Tab 3
+* **URL Auto-Sync (`?p=...`):** In Cloud Mode, online track IDs (Deezer & iTunes) automatically compress into the browser URL so accidental `F5` refreshes restore your profile automatically — and you can bookmark the URL.
+* **JSON Backup / Restore:** Download and reload your full profile (likes, contrasts, skipped history) anytime without an account — recommended for 150+ tracks or long-term archives.
+* **Demo & Upload Protection:** Uploaded tracks are deleted from temporary storage immediately after feature extraction and are never stored on the server, viewed by the developer, or used for AI training. Running locally keeps 100% of processing offline on your machine.
 
 ---
 
-## 🛠️ Development Note
+## 🚀 Quick Start & Local Installation
 
-Built through human-led concept design, sonic direction, and real-audio validation, with iterative AI-assisted coding and refactoring.
+Most users can use **95%+ of EchoTaste directly in the Cloud Web App** with zero setup. Local installation is only needed for scanning large local music folders or 100% offline demo analysis.
+
+### Option 1: Windows 1-Click Launcher (Recommended for Non-Developers)
+1. Install [Python 3.10+](https://www.python.org/downloads/) *(be sure to check **Add python.exe to PATH** during setup)*.
+2. Download this repository via `Code → Download ZIP`, extract it, and double-click **`run_windows.bat`**.
+3. On first launch, dependencies install automatically and your browser opens at `http://localhost:8501`.
+4. *(Optional)* For reliable MP3/M4A decoding, install FFmpeg once via Command Prompt: `winget install Gyan.FFmpeg`.
+
+### Option 2: Manual Terminal Setup (Windows / macOS / Linux)
+```bash
+git clone https://github.com/echo-dynamics/echotaste.git
+cd echotaste
+pip install -r requirements.txt
+streamlit run app.py
+```
+* Drop local audio files into `references/`, `contrast/`, or `demo/` to include them automatically.
+* Install `ffmpeg` (`brew install ffmpeg` on macOS, `sudo apt install ffmpeg` on Ubuntu/Debian) for full M4A/MP3 support.
 
 ---
+
+## 🛠️ Development Note & Credits
+
+* **How it was built:** Built through human-led concept design, acoustic direction, and real-track validation, with iterative AI-assisted coding and refactoring.
+* **Public Previews & Open Metadata:** [Deezer](https://www.deezer.com), [Apple iTunes Search API](https://music.apple.com), [ListenBrainz](https://listenbrainz.org), [MusicBrainz](https://musicbrainz.org)
 
 ## 📄 License
 
-MIT License
+MIT License — free to use, modify, and distribute.
