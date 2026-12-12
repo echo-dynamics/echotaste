@@ -1,20 +1,23 @@
 """
-EchoTaste v3.4 Final — Local & Cloud-Ready Web App (Streamlit)
+EchoTaste v3.5 — Local & Cloud-Ready Web App (Streamlit)
 Trilingual (한국어 / English / 日本語) GUI:
-  - Custom JS Audio Player (Zero <audio> DOM element -> blocks right-click save & auto-pauses other tracks)
-  - Real-Time Active Learning Re-Sorting + One-Click Undo on 👍 / 👎 / ✖
-  - Auto-Filled Seed Artists from your Library + One-Click Starter Presets
-  - Zero-Login Profile Backup / Restore (JSON without preview URLs) + Cloud Multi-User Isolation
+  - Zero Streamlit deprecation warnings (uses width="stretch" & st.iframe with version-safe fallback)
+  - Globally distinct PCA 2D Taste Map axes (X and Y never repeat the same trait)
+  - Enter-key submission on Search & Discovery inputs (st.form)
+  - 5-10x faster 👍/👎 active learning (in-memory feature cache + 5-fold Group CV + fast_refit)
+  - Persistent evaluated/skipped track deduplication (ID + normalized Artist/Title fingerprint)
+  - Theme-adaptive Plotly charts & accurate directional UI copy
 """
 
 import csv
+import inspect
 import io
 import json
 import random
 import tempfile
 import time
 from pathlib import Path
-from typing import Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set
 
 import numpy as np
 import streamlit as st
@@ -42,11 +45,32 @@ for _d in (BASE_DIR / "references", BASE_DIR / "contrast", DEMO_DIR, CACHE_DIR, 
 
 
 # ==============================================================================
+# Version-Safe Streamlit Compatibility Helpers (Zero Deprecation Warnings)
+# ==============================================================================
+def _stretch_kw(fn: Any) -> Dict[str, Any]:
+    """Use width='stretch' on Streamlit >=1.45+, fallback to use_container_width=True on older versions."""
+    try:
+        params = inspect.signature(fn).parameters
+        if "width" in params:
+            return {"width": "stretch"}
+    except Exception:
+        pass
+    return {"use_container_width": True}
+
+
+BTN_STRETCH = _stretch_kw(st.button)
+DL_STRETCH = _stretch_kw(st.download_button)
+SUBMIT_STRETCH = _stretch_kw(st.form_submit_button)
+PLOTLY_STRETCH = _stretch_kw(st.plotly_chart)
+HAS_ST_IFRAME = hasattr(st, "iframe")
+
+
+# ==============================================================================
 # Trilingual UI Copy + Rich Intuitive Tooltips (KO / EN / JA)
 # ==============================================================================
 I18N: Dict[str, Dict[str, str]] = {
     "ko": {
-        "page_sub": "나만의 사운드 취향 지도 · 숨은 명곡 발굴 · 자작곡 믹싱 코치",
+        "page_sub": "개인 사운드 취향 지도 · 숨은 명곡 발굴 · 자작곡 믹싱 코치",
         "lib_status": "내 라이브러리 현황",
         "fav_songs": "취향 곡",
         "con_songs": "비교군",
@@ -54,51 +78,57 @@ I18N: Dict[str, Dict[str, str]] = {
         "model_fit": "구분 정확도",
         "help_fav": "내가 좋아하는 기준 곡 수입니다. 로컬 references/ 폴더와 앱에서 👍 누른 곡이 합쳐집니다. 10~25곡 정도면 아주 안정적인 취향 지도가 만들어집니다.",
         "help_con": "내 취향과 미묘하게 다르거나 덜 손이 가는 비교 곡 수입니다. 사운드 결은 비슷한데 덜 끌리는 곡을 10곡 이상 넣어주면 추천 경계면이 훨씬 날카로워집니다.",
-        "help_vibes": "장르 태그 없이 순수 소리 특징(질감·공간·리듬·음색)만으로 내 취향 곡들을 자동 분류한 묶음 수입니다.",
+        "help_vibes": "장르 태그 없이 순수 소리 특징(질감·공간·리듬·음색·화성 움직임)만으로 내 취향 곡들을 자동 분류한 묶음 수입니다.",
         "help_fit": (
             "고정값이 아니라 곡을 추가(👍/👎)할 때마다 실시간으로 다시 계산됩니다! "
-            "곡 1개씩 빼고 교차 검증(LOTO)했을 때, 내 취향 곡과 비교군·열화 사운드를 얼마나 잘 가르는지(0~100%) 보여줍니다. "
-            "보통 75% 이상이면 안정적이며, 취향과 아주 비슷한 '미묘한 비교군(👎)'을 추가하면 시험이 어려워져 점수가 일시적으로 조금 내려갈 수 있지만 실제 추천은 더 정교해집니다."
+            "곡 단위로 묶어 교차 검증(Group CV)했을 때, 내 취향 곡과 비교군·열화 사운드를 얼마나 잘 가르는지(0~100%) 보여줍니다. "
+            "보통 75% 이상이면 안정적이며, 취향과 아주 비슷한 미묘한 비교군(👎)을 추가하면 시험이 어려워져 점수가 일시적으로 조금 내려갈 수 있지만 실제 추천은 더 정교해집니다."
         ),
-        "refresh_btn": "🔄 폴더·취향 새로고침",
-        "backup_header": "💾 프로필 백업 · 불러오기 (로그인 불필요)",
-        "backup_desc": "로그인 없이 내 취향 목록을 JSON 파일로 저장해 두었다가, 다른 PC나 재접속 시 그대로 복원할 수 있어요.",
+        "refresh_btn": "🔄 폴더·취향 전체 재계산",
+        "backup_header": "💾 프로필 백업 · 불러오기",
+        "backup_desc": "클라우드 웹 세션은 새로고침·재배포 시 초기화됩니다. 로그인 없이 내 취향·비교군·넘긴 곡 목록을 JSON으로 저장해 두었다가 언제든 복원할 수 있어요.",
         "backup_dl": "⬇️ 현재 프로필 JSON 저장",
         "backup_ul": "⬆️ 백업 JSON 불러오기",
         "backup_replace": "기존 목록 덮어쓰기 (해제 시 합치기)",
         "backup_apply": "프로필 적용하기",
         "backup_ok": "프로필을 불러왔어요! ({n}곡 반영)",
         "backup_err": "올바른 EchoTaste 프로필 JSON 파일이 아니에요.",
-        "cloud_badge": "☁️ 클라우드 세션 모드 (개인별 격리 · 저장하려면 위 JSON 백업을 이용하세요)",
+        "cloud_badge": "☁️ 클라우드 세션 모드 (방문자별 격리 · 저장하려면 아래 JSON 백업 이용)",
         "sidebar_tip": (
-            "💡 **Tip:** 로컬 음원이 없어도 **1번 탭에서 좋아하는 곡을 검색(30초 미리듣기)**하거나 "
-            "스타터 프리셋으로 바로 체험할 수 있어요."
+            "💡 **Tip:** 로컬 음원이 없어도 **1번 탭** 검색이나 스타터 프리셋으로 바로 시작할 수 있어요. "
+            "로컬 실행 시 `references/` · `contrast/` 폴더의 파일도 자동 반영됩니다."
         ),
-        "deezer_attr": "미리듣기 및 메타데이터 출처: Deezer Public API (임시 분석 후 즉시 파기)",
+        "deezer_attr": "30s Previews & Metadata via [Deezer](https://www.deezer.com)",
         "tab_dna": "🧬 내 사운드 취향",
         "tab_discover": "🧭 숨은 곡 발굴",
         "tab_coach": "🎚️ 자작곡 사운드 코치",
         "empty_title": "아직 등록된 취향 곡이 없어요!",
         "empty_desc": (
-            "아래 **원클릭 스타터 프리셋**으로 바로 체험하거나, 검색창에서 좋아하는 노래 5~10곡을 찾아 **👍 내 취향**으로 추가해 보세요."
+            "아래 **원클릭 스타터 프리셋**으로 10초 만에 체험해 보거나, 아래 검색창에서 좋아하는 노래 5~10곡을 검색해 "
+            "**👍 취향**으로 추가해 주세요. 로컬 실행 중이라면 `references/` 폴더에 음원을 넣고 왼쪽 새로고침을 눌러도 됩니다."
         ),
-        "preset_header": "⚡ 10초 만에 바로 체험하기 (스타터 프리셋)",
-        "preset_loaded": "프리셋 {n}곡을 추가했어요! 취향 지도를 생성합니다.",
-        "add_online_header": "🔍 음원 파일 없이 곡 검색해서 취향 추가 (30초 미리듣기)",
-        "search_placeholder": "예: Cocteau Twins, Slowdive, Radiohead, Grimes...",
+        "preset_header": "⚡ 처음이라면? 1클릭 취향 프리셋으로 바로 체험 (6곡)",
+        "preset_shoegaze": "🌫️ 슈게이즈 · 드림팝",
+        "preset_idm": "🎛️ IDM · 앰비언트",
+        "preset_indie": "🎸 인디 · 아트록",
+        "preset_done": "프리셋 {n}곡을 불러와 사운드 DNA를 생성했어요!",
+        "add_online_header": "🔍 음원 파일 없이 곡 검색해서 취향 추가 (입력 후 Enter로 바로 검색)",
+        "search_placeholder": "예: Cocteau Twins, Slowdive, Radiohead, Grimes... (Enter)",
         "search_btn": "검색",
-        "btn_like": "👍 내 취향",
-        "btn_contrast": "👎 스타일 아님",
+        "btn_like": "👍 취향",
+        "btn_contrast": "👎 제외",
         "btn_skip": "✖ 넘기기",
-        "btn_undo": "↩️ 방금 작업 되돌리기",
-        "undo_done": "방금 작업을 되돌렸어요!",
-        "added_like": "취향에 추가했어요! 남은 후보 점수를 실시간으로 다시 정렬합니다.",
-        "added_con": "비교군에 추가했어요! 남은 후보 점수를 실시간으로 다시 정렬합니다.",
-        "skipped_msg": "이번 목록에서 넘겼어요.",
+        "btn_undo": "↩ 방금 작업 되돌리기",
+        "badge_liked": "👍 등록됨",
+        "badge_contrast": "👎 비교군",
+        "undone_msg": "방금 작업을 되돌렸어요.",
+        "added_like": "취향에 추가했어요! 남은 후보 점수를 실시간 재계산합니다.",
+        "added_con": "비교군에 추가했어요! 남은 후보 점수를 실시간 재계산합니다.",
+        "skipped_msg": "이번 목록에서 넘겼어요 (다시 검색해도 뜨지 않습니다).",
         "already_added": "이미 등록된 곡이에요.",
         "dna_section": "나의 평균 사운드 DNA",
         "axis_texture": "질감 밀도",
-        "axis_texture_sub": "맑은 여백 ↔ 풍성한 노이즈벽",
+        "axis_texture_sub": "맑은 여백 ↔ 노이즈벽",
         "help_texture": (
             "소리가 공간을 얼마나 촘촘하고 거칠게 채우는지 보여줍니다.\n\n"
             "• **낮음 (0~35):** 어쿠스틱 기타·피아노·미니멀 팝처럼 악기 사이 여백이 많고 깨끗한 질감\n"
@@ -135,67 +165,71 @@ I18N: Dict[str, Dict[str, str]] = {
         "map_section": "2D 사운드 취향 지도",
         "map_help_title": "❓ 이 지도의 가로·세로 축은 무슨 뜻인가요?",
         "map_help_intro": (
-            "곡마다 측정한 37개 소리 특성(대역별 볼륨, 스테레오 넓이, 타격감, 잔향 밀도, 화성 변화 속도 등)을 "
-            "**서로 차이가 가장 잘 드러나는 2개 축(PCA)**으로 압축해 평면에 펼쳐놓은 지도입니다. "
-            "서로 **가까이 붙어 있는 곡일수록 실제 소리 결이 비슷**하며, 축의 의미는 내 라이브러리에 따라 자동으로 이름 붙습니다."
+            "곡마다 측정한 37개 소리 특성(대역별 볼륨, 스테레오 넓이, 타격감, 잔향 밀도, 코드 변화 속도 등)을 "
+            "**서로 차이가 가장 잘 드러나는 2개 축** (PCA)으로 압축해 평면에 펼쳐놓은 지도입니다. "
+            "서로 **가까이 붙어 있는 곡일수록 실제 소리 결이 비슷**하며, 가로축과 세로축은 겹치지 않는 핵심 사운드 특성으로 자동 명명됩니다."
         ),
-        "lib_manage": "등록된 취향·비교군 곡 목록 관리",
+        "lib_manage": "등록된 취향·비교군·넘긴 곡 목록 관리",
         "remove_btn": "삭제",
+        "clear_skipped_btn": "🔄 넘긴 곡 기록 비우기 ({n}곡)",
+        "cleared_skipped_msg": "넘긴 곡 기록을 비웠어요. 이제 발굴에서 다시 나올 수 있습니다.",
         "local_tag": "로컬",
-        "online_tag": "30초 프리뷰",
+        "online_tag": "30초",
         # Tab 2
-        "disc_intro": "내 사운드 DNA를 기준으로 숨은 곡을 발굴합니다. 👍/👎를 누르면 목록에서 치워지고 **남은 후보들의 순위가 실시간으로 재정렬**됩니다.",
-        "disc_need_ref": "먼저 **1번 탭(내 사운드 취향)**에서 좋아하는 곡을 3곡 이상 등록해 주세요.",
+        "disc_intro": "내 사운드 DNA를 기준으로 숨은 곡이나 로컬 폴더 속 보물을 찾아냅니다. 이미 평가(👍/👎/✖)한 곡은 재검색해도 다시 뜨지 않으며, 버튼 클릭 시 남은 후보가 실시간 재정렬됩니다.",
+        "disc_need_ref": "먼저 **1번 탭** (내 사운드 취향)에서 좋아하는 곡을 3곡 이상 등록하거나 프리셋을 불러와 주세요.",
         "target_vibe": "집중할 취향 타입",
         "all_vibes": "전체 취향 통합",
         "disc_mode": "발굴 방식",
-        "mode_online": "🌐 온라인 마이너 곡 우선 발굴 (30초 미리듣기)",
-        "mode_local": "💾 내 컴퓨터 음악 폴더 고속 스캔 (3구간 30초)",
-        "cloud_local_note": "클라우드 웹 환경에서는 내 컴퓨터 폴더에 직접 접근할 수 없어 **온라인 마이너 발굴 모드**만 사용할 수 있어요.",
+        "mode_online": "🌐 온라인 마이너 곡 발굴",
+        "mode_local": "💾 로컬 폴더 고속 스캔",
+        "cloud_local_note": "클라우드 웹 환경에서는 내 PC 폴더에 직접 접근할 수 없어 **온라인 마이너 발굴 모드**만 활성화됩니다.",
         "online_sub": "탐색 전략",
-        "online_artist": "비슷한 숨은 밴드 파고들기 (시드 아티스트별 균등 2단계 탐색)",
+        "online_artist": "비슷한 숨은 밴드 파고들기 (시드별 균등 2단계 탐색)",
         "online_kw": "장르·분위기 키워드로 덜 알려진 곡 찾기",
-        "seed_input": "기준 아티스트 (내 라이브러리에서 자동 추천 · 직접 수정 가능)",
-        "kw_input": "장르·무드 키워드 (쉼표로 구분)",
-        "max_fans": "유명 밴드 제외 기준 (팬 수 상한)",
-        "help_max_fans": "Deezer 팔로워(팬) 수가 이 값보다 많은 유명 아티스트는 건너뛰고, 더 적은 언더그라운드·마이너 아티스트부터 먼저 발굴합니다. 낮출수록 더 깊고 생소한 곡이 나옵니다.",
+        "seed_input": "기준 아티스트 (쉼표 구분 · 입력 후 Enter로 바로 발굴)",
+        "seed_placeholder": "예: Cocteau Twins, Slowdive, Radiohead",
+        "kw_input": "장르·무드 키워드 (쉼표 구분 · Enter로 바로 발굴)",
+        "max_fans": "유명 밴드 제외 기준 (팬 수)",
+        "help_max_fans": "Deezer 팬 수가 이 값보다 많은 유명 아티스트는 건너뛰고, 더 적은 언더그라운드·마이너 아티스트부터 먼저 발굴합니다. 낮출수록 더 깊고 생소한 곡이 나옵니다.",
         "scan_count": "분석할 최대 곡 수",
         "start_online": "🚀 마이너 곡 발굴 시작",
-        "local_folder": "스캔할 로컬 음악 폴더 경로",
-        "local_shuffle": "큰 폴더에서 무작위로 섞어서 뽑기",
+        "need_seed": "기준 아티스트나 키워드를 1개 이상 입력해 주세요.",
+        "local_folder": "스캔할 로컬 음악 폴더 경로 (Enter로 바로 스캔)",
+        "local_shuffle": "큰 폴더에서 무작위로 섞어 뽑기",
         "start_local": "🚀 로컬 폴더 스캔 시작",
         "folder_not_found": "입력하신 폴더 경로를 찾을 수 없어요.",
         "no_new_files": "새로 스캔할 음원 파일이 없어요 (이미 등록되거나 넘긴 곡은 자동 제외됩니다).",
+        "no_new_online": "이미 평가한 곡을 제외하고 새로 찾은 후보가 없어요. 시드 아티스트를 바꾸거나 팬 수 상한을 조금 올려 보세요.",
         "results_header": "남은 발굴 후보",
         "all_reviewed": "이번에 뽑힌 후보 곡을 모두 검토했어요! 위에서 다시 발굴을 눌러 새로운 곡을 찾아보세요.",
-        "score_total": "취향 일치도",
-        "score_balance": "사운드 밸런스",
-        "score_flow": "흐름·질감",
-        "open_link": "공식 페이지",
+        "score_balance": "밸런스",
+        "score_flow": "흐름",
+        "open_link": "공식 페이지 ↗",
         "load_local_audio": "▶ 로컬 오디오 불러오기",
         "show_bottom3": "변별력 참고용: 가장 안 맞았던 하위 3곡 보기",
-        "download_csv": "📥 남은 결과 CSV 다운로드",
+        "download_csv": "📥 남은 결과 CSV 저장",
         # Tab 3
-        "coach_intro": "자작곡 데모나 테스트 음원을 올리면, 내 취향 타입을 기준으로 0초부터 끝까지 사운드를 진단하고 바로 써먹을 믹싱 팁을 알려드려요.",
+        "coach_intro": "자작곡 데모나 테스트 음원을 올리면 내 취향 타입을 기준으로 0초부터 끝까지 사운드를 진단하고 바로 써먹을 믹싱 팁을 알려드려요.",
         "coach_source": "진단할 음원 선택",
         "coach_upload": "파일 직접 올리기 (드래그 앤 드롭)",
         "coach_demo_folder": "demo/ 폴더에서 고르기",
         "upload_label": "WAV / FLAC / MP3 / M4A 파일 업로드",
-        "demo_empty": "`demo/` 폴더에 음원이 없어요. 위에서 파일을 직접 올려보세요.",
+        "demo_empty": "`demo/` 폴더에 음원이 없어요. 위에서 '파일 직접 올리기'를 선택해 업로드해 보세요.",
         "coach_target": "비교 기준 취향 타입",
         "auto_match": "자동 매칭 (가장 가까운 내 취향 타입)",
         "analyze_btn": "🎚️ 사운드 정밀 진단 시작",
         "overall_match": "종합 사운드 일치도",
         "help_overall": "톤·공간 밸런스(60%)와 시간 흐름·질감(40%)을 합산한 점수입니다. 인트로/아웃트로의 조용한 페이드 구간은 제외하고 곡 본편만 공정하게 채점합니다.",
         "balance_score": "톤·공간 밸런스",
-        "help_balance": "6개 주파수 대역 볼륨, 스테레오 넓이, 타격감, 잔향 여백, 화성 변화 속도가 목표 취향의 핵심 범위(25~75%) 안에 얼마나 잘 들어오는지 측정한 점수입니다.",
+        "help_balance": "6개 주파수 대역 볼륨, 스테레오 넓이, 타격감, 잔향 여백, 코드 변화 속도가 목표 취향의 핵심 범위(25~75%) 안에 얼마나 잘 들어오는지 측정한 점수입니다.",
         "flow_score": "시간 흐름·질감",
-        "help_flow": "다중 시정수 레저보아(5ms~2s)가 순간 어택, 리듬 그루브, 긴 리버브의 시간적 흐름을 내 취향 및 비교군과 대조해 채점한 점수입니다.",
+        "help_flow": "다중 시정수 레저보아(5ms~2s)가 순간 어택, 리듬 그루브, 긴 리버브의 시간적 흐름을 내 취향 타입별 분포와 대조해 채점한 점수입니다.",
         "matched_as": "비교 기준",
         "timeline_title": "구간별 사운드 일치도 타임라인 (0초 → 끝)",
         "timeline_caption": "흐린 회색 영역은 인트로/아웃트로 페이드 구간이라 평균 점수 집계에서 제외됩니다.",
         "weak_title": "곡에서 가장 아쉬운 구간 Top-3 (클릭해서 바로 듣기)",
-        "jump_listen": "▶ 이 구간 바로 듣기",
+        "jump_listen": "▶ 여기부터 듣기",
         "eq_title": "6대역 사운드 밸런스 (기준 취향 범위 vs. 내 트랙)",
         "eq_caption": "진한 파란 띠가 내 취향의 핵심 범위(25~75%)입니다. 빨간 선이 파란 띠 밖으로 크게 벗어나면 위 믹싱 팁으로 다듬어 보세요.",
         "tips_title": "바로 적용해 볼 믹싱 코치 팁",
@@ -212,52 +246,59 @@ I18N: Dict[str, Dict[str, str]] = {
         "con_songs": "Contrast",
         "vibe_types": "Vibe Types",
         "model_fit": "Separation",
-        "help_fav": "Tracks defining your sound taste (local references/ folder + tracks you 👍 liked in-app). 10–25 tracks give a very solid taste map.",
-        "help_con": "Tracks that don't quite click for you. Adding 10+ 'close-but-not-quite' tracks sharpens the taste boundary dramatically.",
+        "help_fav": "Tracks defining your sound taste (local references/ folder + tracks you 👍 liked in-app). 10–25 tracks build a solid taste map.",
+        "help_con": "Tracks that don't quite click for you. Adding 10+ 'close-but-not-quite' tracks sharpens your taste boundary dramatically.",
         "help_vibes": "Number of distinct sound clusters automatically discovered from pure audio physics — no genre tags used.",
         "help_fit": (
             "Not a fixed number — it recalculates every time you add tracks (👍/👎)! "
-            "It measures Leave-One-Track-Out accuracy (0–100%) separating your favorites from contrast tracks and synthetic mix defects. "
-            "75%+ is healthy. Adding subtly different 'close call' 👎 tracks makes the test harder (so slight dips are normal), while making real recommendations much sharper."
+            "It measures track-grouped cross-validation accuracy (0–100%) separating your favorites from contrast tracks and synthetic mix defects. "
+            "75%+ is healthy. Adding subtly different 'close call' 👎 tracks makes the test harder (so slight dips are normal), while making real discovery sharper."
         ),
-        "refresh_btn": "🔄 Refresh Folders & Profile",
-        "backup_header": "💾 Backup / Restore Profile (No Login)",
-        "backup_desc": "Save your online likes & contrasts as a lightweight JSON file — no account needed. Upload it anytime to restore instantly.",
+        "refresh_btn": "🔄 Full Recalculate Profile",
+        "backup_header": "💾 Backup / Restore Profile",
+        "backup_desc": "Cloud browser sessions reset on refresh or redeploy. Download your likes, contrasts, and skipped history as JSON to restore anytime without login.",
         "backup_dl": "⬇️ Download Profile JSON",
         "backup_ul": "⬆️ Upload Profile JSON",
         "backup_replace": "Replace current list (uncheck to merge)",
         "backup_apply": "Apply Profile",
         "backup_ok": "Profile loaded! ({n} tracks applied)",
         "backup_err": "That doesn't look like a valid EchoTaste profile JSON.",
-        "cloud_badge": "☁️ Cloud Session Mode (Isolated per visitor — download JSON above to save your profile)",
+        "cloud_badge": "☁️ Cloud Session Mode (Isolated per visitor · use JSON backup below to save)",
         "sidebar_tip": (
-            "💡 **Tip:** No local audio files? Search any song in **Tab 1** (30s previews) or click a Starter Preset to try immediately."
+            "💡 **Tip:** No local files? Use **Tab 1** search or starter presets to start in seconds. "
+            "Locally, files in `references/` & `contrast/` are included automatically."
         ),
-        "deezer_attr": "Previews & metadata via Deezer Public API (analyzed temporarily, never stored)",
+        "deezer_attr": "30s Previews & Metadata via [Deezer](https://www.deezer.com)",
         "tab_dna": "🧬 My Sound DNA",
-        "tab_discover": "🧭 Discover Hidden Gems",
+        "tab_discover": "🧭 Discover Gems",
         "tab_coach": "🎚️ Demo Mix Coach",
         "empty_title": "No favorite tracks added yet!",
         "empty_desc": (
-            "Try a **One-Click Starter Preset** below, or search 5–10 songs you love and click **👍 Like**."
+            "Try a **1-click starter preset** below to explore in 10 seconds, or search 5–10 songs you love "
+            "below and click **👍 Like**. Locally, you can also drop FLAC/MP3 files into `references/` and click Refresh on the left."
         ),
-        "preset_header": "⚡ Quick Try in 10 Seconds (Starter Presets)",
-        "preset_loaded": "Added {n} preset tracks! Building your Sound DNA...",
-        "add_online_header": "🔍 Build Taste Without Local Files (Search 30s Previews)",
-        "search_placeholder": "e.g. Cocteau Twins, Slowdive, Radiohead, Grimes...",
+        "preset_header": "⚡ New here? Load a 1-Click Starter Preset (6 tracks)",
+        "preset_shoegaze": "🌫️ Shoegaze / Dream Pop",
+        "preset_idm": "🎛️ IDM / Ambient",
+        "preset_indie": "🎸 Indie / Art Rock",
+        "preset_done": "Loaded {n} starter tracks and built your Sound DNA!",
+        "add_online_header": "🔍 Build Taste Without Local Files (Press Enter to Search)",
+        "search_placeholder": "e.g. Cocteau Twins, Slowdive, Radiohead, Grimes... (Enter)",
         "search_btn": "Search",
         "btn_like": "👍 Like",
-        "btn_contrast": "👎 Contrast",
+        "btn_contrast": "👎 Pass",
         "btn_skip": "✖ Skip",
-        "btn_undo": "↩️ Undo Last Action",
-        "undo_done": "Undid your last action!",
-        "added_like": "Added to favorites! Re-ranking remaining candidates in real time.",
-        "added_con": "Added to contrast! Re-ranking remaining candidates in real time.",
-        "skipped_msg": "Dismissed from this session.",
+        "btn_undo": "↩ Undo Last Action",
+        "badge_liked": "👍 Saved",
+        "badge_contrast": "👎 Contrast",
+        "undone_msg": "Reverted your last action.",
+        "added_like": "Added to favorites! Re-ranking remaining candidates live.",
+        "added_con": "Added to contrast set! Re-ranking remaining candidates live.",
+        "skipped_msg": "Skipped (won't reappear in future discovery runs).",
         "already_added": "Already in your library.",
         "dna_section": "Your Average Sound DNA",
         "axis_texture": "Texture Density",
-        "axis_texture_sub": "Clean & Airy ↔ Lush Noise Wall",
+        "axis_texture_sub": "Clean & Airy ↔ Noise Wall",
         "help_texture": (
             "Measures how densely and grittily the sound fills the frequency canvas.\n\n"
             "• **Low (0–35):** Clean, spacious, acoustic or minimal arrangements with lots of breathing room\n"
@@ -295,68 +336,72 @@ I18N: Dict[str, Dict[str, str]] = {
         "map_help_title": "❓ What do the horizontal & vertical axes mean?",
         "map_help_intro": (
             "This map compresses all 37 physical audio measurements (6-band levels, stereo width, punch, reverb density, harmonic motion) "
-            "into the **2 directions (PCA)** that best separate your songs. **Closer dots sound more alike**, "
-            "and each axis is automatically labeled from the sound trait it tracks most strongly in your library."
+            "into the **2 directions** (PCA) that best separate your songs. **Closer dots sound more alike**, "
+            "and the horizontal and vertical axes are automatically paired to two distinct sound traits in your library."
         ),
-        "lib_manage": "Manage Favorite & Contrast Tracks",
+        "lib_manage": "Manage Favorite, Contrast & Skipped Tracks",
         "remove_btn": "Remove",
+        "clear_skipped_btn": "🔄 Clear Skipped History ({n})",
+        "cleared_skipped_msg": "Cleared skipped history — those tracks can appear in Discovery again.",
         "local_tag": "Local",
-        "online_tag": "30s Preview",
+        "online_tag": "30s",
         # Tab 2
-        "disc_intro": "Discover underground tracks online or forgotten gems in your local folders. Clicking 👍/👎 removes the track and **re-ranks the remaining queue in real time**.",
-        "disc_need_ref": "Please add at least 3 favorite tracks in **Tab 1 (My Sound DNA)** first.",
+        "disc_intro": "Discover underground tracks online or forgotten gems locally. Already-evaluated (👍/👎/✖) tracks stay hidden on future searches, and remaining candidates re-rank live.",
+        "disc_need_ref": "Please add at least 3 favorite tracks (or load a preset) in **Tab 1** (My Sound DNA) first.",
         "target_vibe": "Target Vibe Type",
         "all_vibes": "All Vibe Types",
         "disc_mode": "Discovery Mode",
-        "mode_online": "🌐 Online Obscure-First Discovery (30s Previews)",
-        "mode_local": "💾 Local Folder Fast Scan (3-Point 30s)",
-        "cloud_local_note": "Local folder scanning isn't available in cloud web mode. Use **Online Discovery** here, or run locally on your PC for FLAC folder scans.",
+        "mode_online": "🌐 Online Obscure-First",
+        "mode_local": "💾 Local Folder Scan",
+        "cloud_local_note": "Local folder scanning is disabled in Cloud Mode since browsers cannot access your hard drive. Use **Online Discovery** here.",
         "online_sub": "Search Strategy",
         "online_artist": "Dig for Underground Bands (Balanced 2-Hop Related Artists)",
         "online_kw": "Search Less-Known Tracks by Genre / Mood Keywords",
-        "seed_input": "Seed Artists (auto-suggested from your library · editable)",
-        "kw_input": "Genre / Mood Keywords (comma-separated)",
-        "max_fans": "Mainstream Cutoff (Max Fans)",
-        "help_max_fans": "Artists with more Deezer fans than this cap are skipped so you hear deeper underground bands first. Lower = more obscure.",
-        "scan_count": "Max Tracks to Analyze",
+        "seed_input": "Seed Artists (comma-separated · press Enter to start)",
+        "seed_placeholder": "e.g. Cocteau Twins, Slowdive, Radiohead",
+        "kw_input": "Genre / Mood Keywords (comma-separated · press Enter)",
+        "max_fans": "Mainstream Cutoff (Fans)",
+        "help_max_fans": "Artists with more Deezer fans than this cap are skipped so deeper underground bands come first. Lower = more obscure.",
+        "scan_count": "Max Tracks",
         "start_online": "🚀 Start Obscure Discovery",
-        "local_folder": "Local Music Folder Path to Scan",
-        "local_shuffle": "Randomly sample across subfolders",
+        "need_seed": "Please enter at least one seed artist or keyword.",
+        "local_folder": "Local Music Folder Path to Scan (press Enter to start)",
+        "local_shuffle": "Randomly sample subfolders",
         "start_local": "🚀 Start Local Scan",
         "folder_not_found": "Could not find that folder path.",
-        "no_new_files": "No new audio files found (already-added or skipped tracks are excluded).",
-        "results_header": "Remaining Discovery Queue",
-        "all_reviewed": "You've reviewed every track in this batch! Run Discovery again above to fetch fresh candidates.",
-        "score_total": "Vibe Match",
-        "score_balance": "Sound Balance",
-        "score_flow": "Flow & Texture",
-        "open_link": "Track Page",
+        "no_new_files": "No new audio files found (already-evaluated or skipped tracks are excluded).",
+        "no_new_online": "No fresh tracks left after filtering already-evaluated songs. Try different seeds or raise the fan cap slightly.",
+        "results_header": "Remaining Queue",
+        "all_reviewed": "You've reviewed every track in this batch! Run Discovery again above for fresh candidates.",
+        "score_balance": "Balance",
+        "score_flow": "Flow",
+        "open_link": "Official Page ↗",
         "load_local_audio": "▶ Load Local Audio",
         "show_bottom3": "Sanity Check: Lowest 3 Matches",
-        "download_csv": "📥 Download Remaining CSV",
+        "download_csv": "📥 Download CSV",
         # Tab 3
         "coach_intro": "Upload a demo or mix to get a second-by-second match timeline and practical DAW mixing tips tailored to your vibe.",
-        "coach_source": "Choose Track Source",
+        "coach_source": "Track Source",
         "coach_upload": "Upload File (Drag & Drop)",
         "coach_demo_folder": "Pick from demo/ Folder",
         "upload_label": "Upload WAV / FLAC / MP3 / M4A",
-        "demo_empty": "No files in `demo/` yet. Use the file uploader above.",
+        "demo_empty": "No files in `demo/` yet. Select 'Upload File' above to analyze a track.",
         "coach_target": "Reference Vibe to Compare Against",
         "auto_match": "Auto-Match Closest Vibe Type",
         "analyze_btn": "🎚️ Analyze My Track",
         "overall_match": "Overall Vibe Match",
         "help_overall": "Combines Tone & Space Balance (60%) with Flow & Texture (40%) across the active body of your track (quiet intro/outro fades are excluded).",
         "balance_score": "Tone & Space Balance",
-        "help_balance": "Measures how closely your 6-band EQ balance, stereo width, punch, harmonic motion, and dynamic breathing sit inside your target vibe's sweet spot (25–75%).",
+        "help_balance": "Measures how closely your 6-band EQ, stereo width, punch, breathing, and harmonic motion sit inside your target vibe's sweet spot (25–75%).",
         "flow_score": "Flow & Texture",
-        "help_flow": "Multi-timescale reservoir (5ms–2s) score evaluating transient attack, groove body, and reverb sustain flow against your favorites and contrast set.",
+        "help_flow": "Multi-timescale reservoir (5ms–2s) score evaluating transient attack, groove body, and reverb sustain against your target vibe cluster.",
         "matched_as": "Compared Against",
         "timeline_title": "Track Match Timeline (0s → End)",
         "timeline_caption": "Soft gray regions mark quiet intro/outro fades (excluded from overall averages).",
         "weak_title": "Top-3 Spots to Polish (Click to Jump & Listen)",
         "jump_listen": "▶ Jump Here",
-        "eq_title": "6-Band Tonal Balance (Your Sweet Spot vs. Track)",
-        "eq_caption": "The darker blue band is your target vibe's sweet spot (25–75%). Big departures in the red line map directly to the mixing tips above.",
+        "eq_title": "6-Band Tonal Balance (Sweet Spot vs. Track)",
+        "eq_caption": "The darker blue band is your target vibe's sweet spot (25–75%). Big departures in the red line map to the mixing tips above.",
         "tips_title": "Actionable Mixing Tips",
         "tips_good": "All major mix metrics sit cleanly inside your target sweet spot!",
         "tech_expander": "🔧 Technical Details (Deviations & TD-RC Timescale Banks)",
@@ -373,46 +418,53 @@ I18N: Dict[str, Dict[str, str]] = {
         "model_fit": "判別スコア",
         "help_fav": "あなたの基準となるお気に入り曲数です（ローカル references/ とアプリ内で👍した曲の合計）。10〜25曲ほどあると安定した好みマップになります。",
         "help_con": "好みに少し合わない比較曲数です。音の雰囲気は近いのにピンと来ない曲を10曲以上入れると、好みの境界線がぐっと鋭くなります。",
-        "help_vibes": "ジャンルタグを一切使わず、純粋な音の物理特徴（質感・空間・リズム・明るさ）だけで自動分類されたタイプ数です。",
+        "help_vibes": "ジャンルタグを使わず、純粋な音の物理特徴（質感・空間・リズム・明るさ・和声の動き）だけで自動分類されたタイプ数です。",
         "help_fit": (
-            "固定値ではなく、曲を追加（👍/👎）するたびに毎回リアルタイムで再計算されます！ "
-            "1曲ずつ外して交差検証（LOTO）した際、お気に入り曲と比較曲・劣化音をどれだけ見分けられるか（0〜100%）を示します。"
-            "75%以上なら良好で、好みに近い「微妙に合わない曲（👎）」を足すと難度が上がり一時的に少し下がることもありますが、実際のレコメンドはむしろ精度が上がります。"
+            "固定値ではなく、曲を追加（👍/👎）するたびにリアルタイムで再計算されます！ "
+            "曲単位で交差検証（Group CV）した際、お気に入り曲と比較曲・劣化音をどれだけ見分けられるか（0〜100%）を示します。"
+            "75%以上なら良好で、好みに近い微妙に合わない曲（👎）を足すと難度が上がり一時的に少し下がることもありますが、実際の発掘精度はむしろ上がります。"
         ),
-        "refresh_btn": "🔄 フォルダ・好みを更新",
-        "backup_header": "💾 プロフィール保存・復元（ログイン不要）",
-        "backup_desc": "ログインなしで、お気に入り・比較用リストをJSONファイルとして保存できます。別のPCや次回アクセス時に読み込むだけで即復元できます。",
-        "backup_dl": "⬇️ プロフィールJSONを保存",
-        "backup_ul": "⬆️ 保存済みJSONを読み込む",
-        "backup_replace": "現在のリストを上書き（外すと追加マージ）",
+        "refresh_btn": "🔄 フォルダ・好みを全体再計算",
+        "backup_header": "💾 プロフィール保存・復元",
+        "backup_desc": "クラウド版はリロード・再デプロイでセッションがリセットされます。お気に入り・比較用・スキップ履歴をJSON保存しておけば、ログイン不要でいつでも復元できます。",
+        "backup_dl": "⬇️ プロフィールJSON保存",
+        "backup_ul": "⬆️ 保存済みJSONを読込",
+        "backup_replace": "現在のリストを上書き（外すと追加）",
         "backup_apply": "プロフィールを適用",
         "backup_ok": "プロフィールを復元しました！（{n}曲を反映）",
         "backup_err": "有効なEchoTasteプロフィールJSONではありません。",
-        "cloud_badge": "☁️ クラウドセッションモード（訪問者ごとに分離・保存は上のJSONバックアップを使用）",
+        "cloud_badge": "☁️ クラウドモード（訪問者ごとに分離・保存は下のJSONバックアップを利用）",
         "sidebar_tip": (
-            "💡 **ヒント:** ローカル音源がなくても、**タブ1の曲検索（30秒試聴）**やスタータープリセットですぐ試せます。"
+            "💡 **ヒント:** ローカル音源がなくても **タブ1** の検索・プリセットですぐ試せます。"
+            "ローカル実行時は `references/`・`contrast/` の曲も自動反映されます。"
         ),
-        "deezer_attr": "試聴・メタデータ提供: Deezer Public API（一時解析後に即時破棄）",
+        "deezer_attr": "30s Previews & Metadata via [Deezer](https://www.deezer.com)",
         "tab_dna": "🧬 マイ好みDNA",
-        "tab_discover": "🧭 隠れた名曲を発掘",
+        "tab_discover": "🧭 隠れた名曲発掘",
         "tab_coach": "🎚️ 自作曲コーチ",
         "empty_title": "まだお気に入り曲が登録されていません！",
         "empty_desc": (
-            "下の**スタータープリセット**ですぐ試すか、検索欄から好きな曲を5〜10曲探して **👍 好み** に追加してみてください。"
+            "下の **1クリック・プリセット** で10秒体験するか、下の検索欄で好きな曲を5〜10曲探して **👍 好み** に追加してください。"
+            "ローカル実行中なら `references/` に音源を入れて左の更新ボタンも使えます。"
         ),
-        "preset_header": "⚡ 10秒ですぐ試す（スタータープリセット）",
-        "preset_loaded": "プリセット{n}曲を追加しました！好みマップを作成します。",
-        "add_online_header": "🔍 音源なしで曲検索して好みを登録（30秒試聴）",
-        "search_placeholder": "例: Cocteau Twins, Slowdive, Radiohead, Grimes...",
+        "preset_header": "⚡ 初めての方へ：1クリック・プリセットで即体験（6曲）",
+        "preset_shoegaze": "🌫️ シューゲイズ・ドリームポップ",
+        "preset_idm": "🎛️ IDM・アンビエント",
+        "preset_indie": "🎸 インディー・アートロック",
+        "preset_done": "プリセット{n}曲を読み込み、サウンドDNAを作成しました！",
+        "add_online_header": "🔍 音源なしで曲検索して好みを登録（入力後 Enter で即検索）",
+        "search_placeholder": "例: Cocteau Twins, Slowdive, Radiohead, Grimes... (Enter)",
         "search_btn": "検索",
         "btn_like": "👍 好み",
         "btn_contrast": "👎 違う",
         "btn_skip": "✖ スキップ",
-        "btn_undo": "↩️ 直前の操作を戻す",
-        "undo_done": "直前の操作を元に戻しました！",
-        "added_like": "お気に入りに追加しました！残りの候補をリアルタイム再ランキングします。",
-        "added_con": "比較用に追加しました！残りの候補をリアルタイム再ランキングします。",
-        "skipped_msg": "今回のリストからスキップしました。",
+        "btn_undo": "↩ 直前の操作を戻す",
+        "badge_liked": "👍 登録済",
+        "badge_contrast": "👎 比較用",
+        "undone_msg": "直前の操作を取り消しました。",
+        "added_like": "お気に入りに追加しました！残りの候補スコアをリアルタイム更新します。",
+        "added_con": "比較用に追加しました！残りの候補スコアをリアルタイム更新します。",
+        "skipped_msg": "スキップしました（今後の発掘には再表示されません）。",
         "already_added": "すでに登録されています。",
         "dna_section": "あなたの平均サウンドDNA",
         "axis_texture": "質感の密度",
@@ -440,7 +492,7 @@ I18N: Dict[str, Dict[str, str]] = {
             "• **高め (70〜100):** IDM・シンセポップ・ファンクのようにキックとスネアの輪郭が鋭いリズム"
         ),
         "axis_tone": "音色の明るさ",
-        "axis_tone_sub": "ダーク・重厚 ↔ ブライト・華やか",
+        "axis_tone_sub": "ダーク・重厚 ↔ ブライト",
         "help_tone": (
             "低域（サブ・ベース）と高域（中高域・超高域の抜け）のどちらが際立つかを示します。\n\n"
             "• **低め (0〜35):** 低域がどっしりし高域が丸く落ち着いた、ウォームでダークな音色\n"
@@ -453,62 +505,66 @@ I18N: Dict[str, Dict[str, str]] = {
         "map_section": "2D サウンド好みマップ",
         "map_help_title": "❓ このマップの横軸・縦軸は何を表していますか？",
         "map_help_intro": (
-            "各曲から抽出した37個の音の物理特徴（帯域バランス、ステレオ幅、アタック、残響密度、和声変化速度など）を、"
-            "**曲同士の違いが最も大きく表れる2つの軸（PCA）**に圧縮した地図です。"
-            "**近くに並んでいる曲ほど実際の音の感触が似ており**、軸の名前はあなたのライブラリに合わせて自動で付きます。"
+            "各曲から抽出した37個の音の物理特徴（帯域バランス、ステレオ幅、アタック、残響密度、和声の動きなど）を、"
+            "**曲同士の違いが最も大きく表れる2つの軸**（PCA）に圧縮した地図です。"
+            "**近くに並んでいる曲ほど実際の音の感触が似ており**、横軸と縦軸には重ならない別々の特徴名が自動で付きます。"
         ),
-        "lib_manage": "登録済みのお気に入り・比較曲リストを管理",
+        "lib_manage": "登録済みのお気に入り・比較曲・スキップ履歴を管理",
         "remove_btn": "削除",
+        "clear_skipped_btn": "🔄 スキップ履歴をリセット ({n}曲)",
+        "cleared_skipped_msg": "スキップ履歴をリセットしました。",
         "local_tag": "ローカル",
-        "online_tag": "30秒試聴",
+        "online_tag": "30秒",
         # Tab 2
-        "disc_intro": "あなたのサウンドDNAをもとに隠れた名曲を発掘します。👍/👎を押すとリストから消え、**残りの候補がリアルタイムで再ランキング**されます。",
-        "disc_need_ref": "先に **タブ1（マイ好みDNA）** でお気に入り曲を3曲以上登録してください。",
+        "disc_intro": "サウンドDNAをもとに隠れた良曲やローカルの眠れる名曲を発掘します。評価済み（👍/👎/✖）の曲は再検索しても表示されず、残りの候補もリアルタイムで再ランキングされます。",
+        "disc_need_ref": "先に **タブ1**（マイ好みDNA）でお気に入り曲を3曲以上登録するかプリセットを読み込んでください。",
         "target_vibe": "狙う好みタイプ",
         "all_vibes": "すべての好みタイプ",
         "disc_mode": "発掘モード",
-        "mode_online": "🌐 オンライン・マイナー優先発掘（30秒試聴）",
-        "mode_local": "💾 ローカルフォルダ高速スキャン（3点×10秒）",
-        "cloud_local_note": "クラウド版ではPC内のフォルダに直接アクセスできないため**オンライン発掘モード**のみ利用できます。",
+        "mode_online": "🌐 オンライン・マイナー発掘",
+        "mode_local": "💾 ローカルフォルダ高速スキャン",
+        "cloud_local_note": "クラウド版ではPC内のフォルダにアクセスできないため**オンライン発掘モード**のみ利用可能です。",
         "online_sub": "探索方法",
         "online_artist": "似た隠れバンドを掘る（シード別均等・2段階探索）",
         "online_kw": "ジャンル・ムードキーワードで無名曲を探す",
-        "seed_input": "シードアーティスト（ライブラリから自動提案・編集可）",
-        "kw_input": "ジャンル・ムードのキーワード（カンマ区切り）",
+        "seed_input": "シードアーティスト（カンマ区切り・Enter で即発掘）",
+        "seed_placeholder": "例: Cocteau Twins, Slowdive, Radiohead",
+        "kw_input": "ジャンル・ムードのキーワード（カンマ区切り・Enter）",
         "max_fans": "有名バンド除外の上限ファン数",
         "help_max_fans": "Deezerファン数がこの値を超える有名バンドを除外し、より無名なアーティストから優先して発掘します。低くするほどディープな曲が出ます。",
         "scan_count": "解析する最大曲数",
         "start_online": "🚀 マイナー曲を発掘開始",
-        "local_folder": "スキャンするローカル音楽フォルダのパス",
-        "local_shuffle": "大きなフォルダからランダム抽出する",
+        "need_seed": "シードアーティストまたはキーワードを1つ以上入力してください。",
+        "local_folder": "スキャンするローカル音楽フォルダのパス（Enter で即開始）",
+        "local_shuffle": "大きなフォルダからランダム抽出",
         "start_local": "🚀 ローカルスキャン開始",
         "folder_not_found": "指定されたフォルダが見つかりませんでした。",
-        "no_new_files": "新しくスキャンできる音源が見つかりません（登録済み・スキップ済みは自動除外）。",
+        "no_new_files": "新しくスキャンできる音源が見つかりません（評価済み・スキップ済みは自動除外）。",
+        "no_new_online": "評価済みを除くと新しい候補が残っていません。シードを変えるかファン数上限を少し上げてみてください。",
         "results_header": "残りの発掘候補",
         "all_reviewed": "今回の候補曲をすべてチェックし終えました！上から再度発掘を実行してください。",
-        "score_total": "好み一致度",
-        "score_balance": "トーン・空間",
-        "score_flow": "流れ・質感",
-        "open_link": "公式ページ",
+        "score_balance": "バランス",
+        "score_flow": "流れ",
+        "open_link": "公式ページ ↗",
         "load_local_audio": "▶ ローカル音源を再生",
         "show_bottom3": "判別チェック用：最も合わなかった下位3曲を見る",
-        "download_csv": "📥 残りの結果をCSVダウンロード",
+        "download_csv": "📥 残りをCSV保存",
         # Tab 3
         "coach_intro": "自作曲デモやテスト音源を入れると、好みタイプを基準に0秒から最後まで診断し、具体的なDAWミキシング助言を出します。",
         "coach_source": "診断する音源の選び方",
         "coach_upload": "ファイルをアップロード（ドラッグ＆ドロップ）",
         "coach_demo_folder": "demo/ フォルダから選ぶ",
         "upload_label": "WAV / FLAC / MP3 / M4A をアップロード",
-        "demo_empty": "`demo/` フォルダに音源がありません。上のアップローダーを使ってください。",
+        "demo_empty": "`demo/` フォルダに音源がありません。上で「ファイルをアップロード」を選んでみてください。",
         "coach_target": "比較する好みタイプ",
         "auto_match": "自動マッチ（最も近い好みタイプ）",
         "analyze_btn": "🎚️ サウンド詳細診断を開始",
         "overall_match": "総合マッチ度",
         "help_overall": "トーン・空間バランス（60%）と時間軸の流れ・質感（40%）を合算したスコアです。イントロ/アウトロの静かなフェードは除外して本編のみ採点します。",
         "balance_score": "トーン・空間バランス",
-        "help_balance": "6帯域のEQバランス・ステレオ幅・アタック・和声変化・強弱の余白が、目標タイプのスイートスポット（25〜75%）にどれだけ収まっているかを示します。",
+        "help_balance": "6帯域のEQバランス・ステレオ幅・アタック・強弱の余白・和声の動きが、目標タイプのスイートスポット（25〜75%）にどれだけ収まっているかを示します。",
         "flow_score": "時間軸の流れ・質感",
-        "help_flow": "多時定数レザバー（5ms〜2s）で瞬間アタック・グルーヴ・残響の流れを評価し、お気に入り曲と比較曲の境界線から採点します。",
+        "help_flow": "多時定数レザバー（5ms〜2s）で瞬間アタック・グルーヴ・残響の流れを評価し、目標タイプの分布と照合して採点します。",
         "matched_as": "比較基準",
         "timeline_title": "区間別マッチ度タイムライン（0秒 → 最後まで）",
         "timeline_caption": "薄いグレー部分はイントロ/アウトロのフェード区間のため平均スコアから除外しています。",
@@ -531,130 +587,171 @@ def t(key: str, lang: str) -> str:
 
 
 # ==============================================================================
-# Secure Custom JS Audio Player (Zero <audio> DOM -> Blocks Right-Click Save)
-# + BroadcastChannel Auto-Pause (Playing one track pauses all others)
+# Custom JS Audio Player (Uses st.iframe on Modern Streamlit -> Zero Warnings)
 # ==============================================================================
-def render_secure_audio_player(container, url: str, player_id: str) -> None:
+def render_custom_audio_player(container, url: str, player_id: str) -> None:
     url_js = json.dumps(url)
-    pid_js = json.dumps(player_id)
-    html_code = f"""
-    <!DOCTYPE html>
-    <html>
-    <head>
-    <meta charset="utf-8">
-    <style>
-      * {{ box-sizing: border-box; user-select: none; -webkit-user-select: none; }}
-      body {{
-        margin: 0; padding: 2px 0; background: transparent;
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      }}
-      .wrap {{
-        display: flex; align-items: center; gap: 10px;
-        height: 40px; padding: 0 12px; border-radius: 20px;
-        background: rgba(128, 138, 156, 0.16);
-        border: 1px solid rgba(128, 138, 156, 0.28);
-      }}
-      .btn {{
-        width: 28px; height: 28px; border-radius: 50%; border: none;
-        background: #2563eb; color: #ffffff; cursor: pointer;
-        display: flex; align-items: center; justify-content: center;
-        font-size: 12px; flex-shrink: 0; transition: background 0.15s;
-      }}
-      .btn:hover {{ background: #1d4ed8; }}
-      .bar-wrap {{
-        flex: 1; height: 6px; border-radius: 3px; cursor: pointer;
-        background: rgba(128, 138, 156, 0.35); overflow: hidden;
-      }}
-      .bar-fill {{
-        height: 100%; width: 0%; background: #3b82f6; border-radius: 3px;
-        transition: width 0.08s linear;
-      }}
-      .tm {{
-        font-size: 11px; color: #94a3b8; font-variant-numeric: tabular-nums;
-        min-width: 68px; text-align: right; flex-shrink: 0;
-      }}
-    </style>
-    </head>
-    <body oncontextmenu="return false;">
-      <div class="wrap" id="wrap">
-        <button class="btn" id="playBtn" title="Play / Pause">▶</button>
-        <div class="bar-wrap" id="barWrap"><div class="bar-fill" id="barFill"></div></div>
-        <span class="tm" id="timeTxt">0:00 / 0:30</span>
-      </div>
-      <script>
-        const url = {url_js};
-        const pid = {pid_js};
-        let audio = null;
-        let ch = null;
-        try {{ ch = new BroadcastChannel('echotaste_audio_sync'); }} catch (e) {{}}
+    pid_js = json.dumps(str(player_id))
 
-        const btn = document.getElementById('playBtn');
-        const barWrap = document.getElementById('barWrap');
-        const barFill = document.getElementById('barFill');
-        const timeTxt = document.getElementById('timeTxt');
+    player_html = f"""<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  * {{ box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }}
+  html, body {{
+    width: 100%; height: 44px; overflow: hidden;
+    background: transparent; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }}
+  .pill {{
+    display: flex; align-items: center; gap: 8px;
+    width: 100%; height: 42px; padding: 0 10px;
+    background: #1e293b; border: 1px solid #334155; border-radius: 999px;
+    color: #f8fafc;
+  }}
+  button {{
+    border: none; background: transparent; color: #f8fafc; cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+    width: 28px; height: 28px; border-radius: 50%; flex-shrink: 0;
+    transition: background 0.15s ease;
+  }}
+  button:hover {{ background: rgba(255,255,255,0.12); }}
+  .play-btn {{ background: #3b82f6; width: 28px; height: 28px; }}
+  .play-btn:hover {{ background: #2563eb; }}
+  .time {{
+    font-size: 11px; font-variant-numeric: tabular-nums;
+    color: #cbd5e1; white-space: nowrap; flex-shrink: 0; min-width: 68px; text-align: center;
+  }}
+  .seek {{
+    flex: 1; min-width: 40px; height: 5px; -webkit-appearance: none; appearance: none;
+    background: #475569; border-radius: 4px; outline: none; cursor: pointer;
+  }}
+  .seek::-webkit-slider-thumb {{
+    -webkit-appearance: none; appearance: none;
+    width: 12px; height: 12px; border-radius: 50%;
+    background: #60a5fa; border: 2px solid #f8fafc; cursor: pointer;
+  }}
+  .seek::-moz-range-thumb {{
+    width: 12px; height: 12px; border-radius: 50%;
+    background: #60a5fa; border: 2px solid #f8fafc; cursor: pointer;
+  }}
+  svg {{ width: 14px; height: 14px; fill: currentColor; pointer-events: none; }}
+</style>
+</head>
+<body oncontextmenu="return false;">
+  <div class="pill" id="pill">
+    <button class="play-btn" id="playBtn" title="Play / Pause" aria-label="Play">
+      <svg id="playIcon" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+    </button>
+    <span class="time" id="timeLbl">0:00 / 0:30</span>
+    <input class="seek" id="seekBar" type="range" min="0" max="100" value="0" step="0.2">
+    <button id="muteBtn" title="Mute" aria-label="Mute">
+      <svg id="volIcon" viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02z"/></svg>
+    </button>
+  </div>
+<script>
+  document.addEventListener("contextmenu", function(e) {{ e.preventDefault(); }});
+  const SRC = {url_js};
+  const PID = {pid_js};
+  const audio = new Audio();
+  audio.preload = "none";
+  let loaded = false;
 
-        function fmt(s) {{
-          if (!isFinite(s) || s < 0) return '0:00';
-          const m = Math.floor(s / 60);
-          const sec = Math.floor(s % 60);
-          return m + ':' + (sec < 10 ? '0' : '') + sec;
-        }}
+  const playBtn = document.getElementById("playBtn");
+  const playIcon = document.getElementById("playIcon");
+  const seekBar = document.getElementById("seekBar");
+  const timeLbl = document.getElementById("timeLbl");
+  const muteBtn = document.getElementById("muteBtn");
+  const volIcon = document.getElementById("volIcon");
 
-        function ensureAudio() {{
-          if (!audio) {{
-            audio = new Audio(url);
-            audio.preload = 'none';
-            audio.addEventListener('timeupdate', () => {{
-              const d = isFinite(audio.duration) ? audio.duration : 30;
-              const pct = Math.min(100, (audio.currentTime / Math.max(d, 0.1)) * 100);
-              barFill.style.width = pct + '%';
-              timeTxt.textContent = fmt(audio.currentTime) + ' / ' + fmt(d);
-            }});
-            audio.addEventListener('ended', () => {{
-              btn.textContent = '▶';
-              barFill.style.width = '0%';
-            }});
-          }}
-        }}
+  const PLAY_SVG = '<path d="M8 5v14l11-7z"/>';
+  const PAUSE_SVG = '<path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>';
+  const VOL_SVG = '<path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02z"/>';
+  const MUTE_SVG = '<path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z"/>';
 
-        if (ch) {{
-          ch.onmessage = (ev) => {{
-            if (ev.data && ev.data.playId && ev.data.playId !== pid && audio && !audio.paused) {{
-              audio.pause();
-              btn.textContent = '▶';
-            }}
-          }};
-        }}
+  let bc = null;
+  try {{
+    bc = new BroadcastChannel("echotaste_audio_sync");
+    bc.onmessage = function(ev) {{
+      if (ev.data && ev.data.playingId && ev.data.playingId !== PID && !audio.paused) {{
+        audio.pause();
+        playIcon.innerHTML = PLAY_SVG;
+      }}
+    }};
+  }} catch (e) {{}}
 
-        btn.addEventListener('click', () => {{
-          ensureAudio();
-          if (audio.paused) {{
-            if (ch) ch.postMessage({{ playId: pid }});
-            audio.play().then(() => {{ btn.textContent = '⏸'; }}).catch(() => {{}});
-          }} else {{
-            audio.pause();
-            btn.textContent = '▶';
-          }}
-        }});
+  function fmt(sec) {{
+    if (!isFinite(sec) || sec < 0) return "0:00";
+    const s = Math.floor(sec);
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return m + ":" + (r < 10 ? "0" + r : r);
+  }}
 
-        barWrap.addEventListener('click', (e) => {{
-          ensureAudio();
-          const rect = barWrap.getBoundingClientRect();
-          const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-          const d = isFinite(audio.duration) ? audio.duration : 30;
-          audio.currentTime = ratio * d;
-        }});
-      </script>
-    </body>
-    </html>
-    """
+  playBtn.addEventListener("click", function() {{
+    if (!loaded) {{
+      audio.src = SRC;
+      loaded = true;
+    }}
+    if (audio.paused) {{
+      if (bc) bc.postMessage({{ playingId: PID }});
+      audio.play().then(function() {{
+        playIcon.innerHTML = PAUSE_SVG;
+      }}).catch(function() {{
+        playIcon.innerHTML = PLAY_SVG;
+      }});
+    }} else {{
+      audio.pause();
+      playIcon.innerHTML = PLAY_SVG;
+    }}
+  }});
+
+  muteBtn.addEventListener("click", function() {{
+    audio.muted = !audio.muted;
+    volIcon.innerHTML = audio.muted ? MUTE_SVG : VOL_SVG;
+  }});
+
+  audio.addEventListener("timeupdate", function() {{
+    const dur = isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 30;
+    seekBar.value = Math.min(100, (audio.currentTime / dur) * 100);
+    timeLbl.textContent = fmt(audio.currentTime) + " / " + fmt(dur);
+  }});
+
+  audio.addEventListener("ended", function() {{
+    playIcon.innerHTML = PLAY_SVG;
+    seekBar.value = 0;
+  }});
+
+  seekBar.addEventListener("input", function() {{
+    const dur = isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 30;
+    if (loaded) audio.currentTime = (parseFloat(seekBar.value) / 100) * dur;
+  }});
+</script>
+</body>
+</html>"""
+
     with container:
-        components.html(html_code, height=46, scrolling=False)
+        if HAS_ST_IFRAME:
+            try:
+                st.iframe(player_html, height=46)
+                return
+            except Exception:
+                pass
+        components.html(player_html, height=46, scrolling=False)
 
 
 # ==============================================================================
-# Library State & Real-Time Re-Ranking Helpers
+# Cached Reservoir & Library State Abstraction
 # ==============================================================================
+@st.cache_resource
+def get_shared_tdrc() -> core.DualClockTDRC:
+    return core.DualClockTDRC(d_in=14, n_nodes=24)
+
+
+def get_mem_cache() -> Dict:
+    return st.session_state.setdefault("track_mem_cache", {})
+
+
 def get_active_library() -> Dict[str, List[Dict]]:
     if IS_CLOUD:
         if "cloud_library" not in st.session_state:
@@ -683,19 +780,25 @@ def remove_from_active_library(bucket: str, key_val: str) -> None:
     save_active_library(lib)
 
 
-def get_or_load_engine(force_reload: bool = False) -> core.EchoTasteEngine:
+def get_or_load_engine(force_reload: bool = False, fast_refit: bool = False) -> core.EchoTasteEngine:
     if force_reload or "engine" not in st.session_state:
-        engine = core.EchoTasteEngine()
+        prev_eng = st.session_state.get("engine")
+        prev_c = getattr(prev_eng, "best_C", None) if (fast_refit and prev_eng is not None) else None
+
+        engine = core.EchoTasteEngine(tdrc=get_shared_tdrc())
         prog_placeholder = st.empty()
-        bar = prog_placeholder.progress(0.0, text="Loading your sound profile...")
+        bar = prog_placeholder.progress(0.0, text="Updating your sound profile...")
 
         def _cb(frac: float, msg: str) -> None:
-            bar.progress(min(1.0, max(0.0, frac)), text=f"Analyzing / Loading: {msg}")
+            bar.progress(min(1.0, max(0.0, frac)), text=f"Loading: {msg}")
 
         engine.fit_from_workspace(
             BASE_DIR,
             library_override=get_active_library(),
             include_local_folders=not IS_CLOUD,
+            mem_cache=get_mem_cache(),
+            fast_refit=fast_refit,
+            prev_best_C=prev_c,
             progress_cb=_cb,
         )
         prog_placeholder.empty()
@@ -703,64 +806,32 @@ def get_or_load_engine(force_reload: bool = False) -> core.EchoTasteEngine:
     return st.session_state["engine"]
 
 
-def rescore_remaining_discovery(engine: core.EchoTasteEngine, target_arch_id: Optional[int], lang: str) -> None:
-    """Instant real-time re-scoring of remaining discovery candidates from disk cache."""
-    cur = st.session_state.get("disc_results", [])
-    if not cur or not engine.is_fitted:
+def push_undo_snapshot() -> None:
+    st.session_state["undo_snapshot"] = {
+        "library": core.clone_library(get_active_library()),
+        "disc_results": [dict(x) for x in st.session_state.get("disc_results", [])],
+    }
+
+
+def apply_undo(lang: str) -> None:
+    snap = st.session_state.pop("undo_snapshot", None)
+    if snap is None:
         return
-    updated = []
-    for r in cur:
-        data = None
-        if r["mode"] == "online":
-            data, _, _ = core.load_or_compute_preview_track(r["id"], r.get("preview", ""), CACHE_DIR, engine.tdrc)
-        else:
-            fp = Path(r["path"])
-            if fp.exists():
-                try:
-                    data, _ = core.load_or_compute_30s_local_3pt(fp, CACHE_DIR, engine.tdrc)
-                except Exception:
-                    data = None
-        if data is not None:
-            sc = engine.score_candidate(data, target_archetype_id=target_arch_id, lang=lang)
-            updated.append({**r, **sc})
-        else:
-            updated.append(r)
-    updated.sort(key=lambda x: x["total_score"], reverse=True)
-    st.session_state["disc_results"] = updated
+    save_active_library(snap["library"])
+    st.session_state["disc_results"] = snap["disc_results"]
+    get_or_load_engine(force_reload=True, fast_refit=True)
+    st.toast(t("undone_msg", lang))
 
 
-def dismiss_from_discovery(track_id: str) -> None:
-    dismissed: Set[str] = st.session_state.setdefault("dismissed_ids", set())
-    dismissed.add(str(track_id))
+def remove_from_discovery_queue(track_id: str) -> None:
     cur = st.session_state.get("disc_results", [])
     st.session_state["disc_results"] = [r for r in cur if str(r.get("id", "")) != str(track_id)]
 
 
-def push_undo_action(action: Dict) -> None:
-    st.session_state["last_disc_action"] = action
-
-
-def perform_undo(target_arch_id: Optional[int], lang: str) -> None:
-    act = st.session_state.pop("last_disc_action", None)
-    if not act:
-        return
-    tid = str(act["record"]["id"])
-    st.session_state.setdefault("dismissed_ids", set()).discard(tid)
-    if act["bucket"] is not None:
-        remove_from_active_library(act["bucket"], act["key_val"])
-    cur = st.session_state.get("disc_results", [])
-    if not any(str(x.get("id", "")) == tid for x in cur):
-        cur.insert(0, act["record"])
-        st.session_state["disc_results"] = cur
-    if act["bucket"] is not None:
-        eng = get_or_load_engine(force_reload=True)
-        rescore_remaining_discovery(eng, target_arch_id, lang)
-
-
 # ==============================================================================
-# Chart Builders
+# Chart Builders (Theme-Adaptive Plotly + Distinct PCA Axes + Crisp Dark/Light Contrast)
 # ==============================================================================
-PALETTE = ["#2563eb", "#9333ea", "#059669", "#ea580c"]
+PALETTE = ["#3b82f6", "#a855f7", "#10b981", "#f97316"]
 
 
 def _configure_cjk_matplotlib() -> None:
@@ -785,6 +856,8 @@ def render_taste_map(engine: core.EchoTasteEngine, lang: str, overlay_demo: Opti
             idxs = arch["member_indices"]
             pts = engine.ref_track_pca_coords[idxs]
             names = [engine.ref_tracks[i]["name"] for i in idxs]
+            # Alternate text position to cut label collisions cleanly
+            text_positions = ["top center" if k % 2 == 0 else "bottom center" for k in range(len(idxs))]
             hover = [
                 f"<b>{engine.ref_tracks[i]['name']}</b><br>"
                 f"Type {arch['id']}: {arch['names'][lang]}<br>"
@@ -798,8 +871,8 @@ def render_taste_map(engine: core.EchoTasteEngine, lang: str, overlay_demo: Opti
             fig.add_trace(go.Scatter(
                 x=pts[:, 0], y=pts[:, 1],
                 mode="markers+text",
-                text=[n[:18] for n in names],
-                textposition="top center",
+                text=[n[:16] for n in names],
+                textposition=text_positions,
                 textfont=dict(size=10),
                 marker=dict(size=11, color=c, line=dict(width=1.2, color="white")),
                 name=f"Type {arch['id']}: {arch['names'][lang]} ({arch['count']})",
@@ -812,21 +885,20 @@ def render_taste_map(engine: core.EchoTasteEngine, lang: str, overlay_demo: Opti
             fig.add_trace(go.Scatter(
                 x=[px], y=[py],
                 mode="markers+text",
-                text=[overlay_demo.get("title", "Demo")[:20]],
+                text=[overlay_demo.get("title", "Demo")[:18]],
                 textposition="bottom center",
-                marker=dict(size=18, symbol="star", color="#dc2626", line=dict(width=1.2, color="#0f172a")),
+                marker=dict(size=18, symbol="star", color="#ef4444", line=dict(width=1.2, color="white")),
                 name="Target Track",
             ))
 
         fig.update_layout(
-            height=470,
-            margin=dict(l=20, r=20, t=24, b=20),
-            xaxis_title=x_title,
-            yaxis_title=y_title,
-            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
-            template="plotly_white",
+            height=500,
+            margin=dict(l=24, r=24, t=56, b=24),
+            xaxis=dict(title=dict(text=x_title, font=dict(size=12)), automargin=True),
+            yaxis=dict(title=dict(text=y_title, font=dict(size=12)), automargin=True),
+            legend=dict(orientation="h", yanchor="bottom", y=1.03, xanchor="left", x=0),
         )
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, **PLOTLY_STRETCH)
     else:
         _configure_cjk_matplotlib()
         fig, ax = plt.subplots(figsize=(8.5, 4.8), dpi=120)
@@ -836,7 +908,7 @@ def render_taste_map(engine: core.EchoTasteEngine, lang: str, overlay_demo: Opti
             pts = engine.ref_track_pca_coords[idxs]
             ax.scatter(pts[:, 0], pts[:, 1], s=70, color=c, label=f"Type {arch['id']}: {arch['names'][lang]}")
             for i in idxs:
-                ax.annotate(engine.ref_tracks[i]["name"][:16], (engine.ref_track_pca_coords[i, 0], engine.ref_track_pca_coords[i, 1]), fontsize=8)
+                ax.annotate(engine.ref_tracks[i]["name"][:14], (engine.ref_track_pca_coords[i, 0], engine.ref_track_pca_coords[i, 1]), fontsize=8)
         ax.set_xlabel(x_title)
         ax.set_ylabel(y_title)
         ax.legend(fontsize=8)
@@ -860,24 +932,25 @@ def render_timeline_chart(res: Dict, lang: str) -> None:
         half_hop = 0.5 * core.HOP_SEC
         for tv, is_act in zip(times, active):
             if not is_act:
-                fig.add_vrect(x0=max(0, float(tv) - half_hop), x1=float(tv) + half_hop, fillcolor="#cbd5e1", opacity=0.35, line_width=0)
+                fig.add_vrect(x0=max(0, float(tv) - half_hop), x1=float(tv) + half_hop, fillcolor="#94a3b8", opacity=0.25, line_width=0)
 
         fig.add_trace(go.Scatter(
             x=times, y=rms_scaled, fill="tozeroy", mode="none",
             fillcolor="rgba(148,163,184,0.22)", name="Energy", hoverinfo="skip",
         ))
         fig.add_trace(go.Scatter(
-            x=times, y=s_a, mode="lines", line=dict(color="#2563eb", dash="dash", width=1.6),
+            x=times, y=s_a, mode="lines", line=dict(color="#3b82f6", dash="dash", width=1.7),
             name=t("balance_score", lang), customdata=time_labels,
             hovertemplate="%{customdata} | %{y:.1f}<extra></extra>",
         ))
         fig.add_trace(go.Scatter(
-            x=times, y=s_b, mode="lines", line=dict(color="#9333ea", dash="dot", width=1.8),
+            x=times, y=s_b, mode="lines", line=dict(color="#c084fc", dash="dot", width=1.9),
             name=t("flow_score", lang), customdata=time_labels,
             hovertemplate="%{customdata} | %{y:.1f}<extra></extra>",
         ))
+        # High-contrast amber/gold line visible on both Dark and Light backgrounds
         fig.add_trace(go.Scatter(
-            x=times, y=s_tot, mode="lines", line=dict(color="#0f172a", width=2.8),
+            x=times, y=s_tot, mode="lines", line=dict(color="#f59e0b", width=3.0),
             name=t("overall_match", lang), customdata=time_labels,
             hovertemplate="<b>%{customdata}</b> — %{y:.1f} / 100<extra></extra>",
         ))
@@ -889,26 +962,25 @@ def render_timeline_chart(res: Dict, lang: str) -> None:
             whov = [f"<b>{core.fmt_mmss(w['time'])}</b> ({w['score']:.1f})<br>{w['top_issue_friendly']}" for w in res["weak_sections"]]
             fig.add_trace(go.Scatter(
                 x=wx, y=wy, mode="markers+text", text=wtxt, textposition="bottom center",
-                marker=dict(size=11, color="#dc2626", line=dict(width=1.2, color="white")),
+                marker=dict(size=11, color="#ef4444", line=dict(width=1.2, color="white")),
                 name="Focus Spots", hovertext=whov, hoverinfo="text",
             ))
 
         fig.update_layout(
             height=360,
-            yaxis=dict(range=[0, 105], title="Match (0-100)"),
-            xaxis=dict(title="Time (sec)"),
-            margin=dict(l=20, r=20, t=20, b=20),
-            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
-            template="plotly_white",
+            yaxis=dict(range=[0, 105], title="Match (0-100)", automargin=True),
+            xaxis=dict(title="Time (sec)", automargin=True),
+            margin=dict(l=20, r=20, t=44, b=20),
+            legend=dict(orientation="h", yanchor="bottom", y=1.03, xanchor="left", x=0),
         )
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, **PLOTLY_STRETCH)
     else:
         _configure_cjk_matplotlib()
         fig, ax = plt.subplots(figsize=(10, 3.6), dpi=120)
         ax.fill_between(times, 0, rms_scaled, color="#cbd5e1", alpha=0.4)
         ax.plot(times, s_a, "--", color="#2563eb", label=t("balance_score", lang))
         ax.plot(times, s_b, ":", color="#9333ea", label=t("flow_score", lang))
-        ax.plot(times, s_tot, "-", color="#0f172a", lw=2.2, label=t("overall_match", lang))
+        ax.plot(times, s_tot, "-", color="#d97706", lw=2.2, label=t("overall_match", lang))
         ax.set_ylim(0, 105)
         ax.grid(True, alpha=0.25)
         ax.legend(fontsize=8)
@@ -923,7 +995,7 @@ def render_eq_corridor_chart(eq: Dict, lang: str) -> None:
         fig.add_trace(go.Scatter(x=x, y=eq["p90"], mode="lines", line=dict(width=0), showlegend=False, hoverinfo="skip"))
         fig.add_trace(go.Scatter(
             x=x, y=eq["p10"], mode="lines", line=dict(width=0), fill="tonexty",
-            fillcolor="rgba(147,197,253,0.22)", name="10–90% Range", hoverinfo="skip",
+            fillcolor="rgba(147,197,253,0.20)", name="10–90% Range", hoverinfo="skip",
         ))
         fig.add_trace(go.Scatter(x=x, y=eq["p75"], mode="lines", line=dict(width=0), showlegend=False, hoverinfo="skip"))
         fig.add_trace(go.Scatter(
@@ -931,21 +1003,21 @@ def render_eq_corridor_chart(eq: Dict, lang: str) -> None:
             fillcolor="rgba(59,130,246,0.34)", name="Sweet Spot (25–75%)", hoverinfo="skip",
         ))
         fig.add_trace(go.Scatter(
-            x=x, y=eq["med"], mode="lines", line=dict(color="#1d4ed8", dash="dash", width=1.6),
-            name="Reference Center",
+            x=x, y=eq["med"], mode="lines", line=dict(color="#60a5fa", dash="dash", width=1.8),
+            name="Target Center",
         ))
         fig.add_trace(go.Scatter(
-            x=x, y=eq["demo"], mode="lines+markers", line=dict(color="#dc2626", width=2.8),
+            x=x, y=eq["demo"], mode="lines+markers", line=dict(color="#ef4444", width=2.8),
             marker=dict(size=8), name="Your Track",
         ))
         fig.update_layout(
-            height=340,
-            yaxis_title="Relative Balance (dB)",
-            margin=dict(l=20, r=20, t=20, b=20),
-            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
-            template="plotly_white",
+            height=350,
+            xaxis=dict(automargin=True),
+            yaxis=dict(title="Relative Level (dB)", automargin=True),
+            margin=dict(l=20, r=20, t=44, b=20),
+            legend=dict(orientation="h", yanchor="bottom", y=1.03, xanchor="left", x=0),
         )
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, **PLOTLY_STRETCH)
     else:
         _configure_cjk_matplotlib()
         idx = np.arange(len(x))
@@ -979,11 +1051,11 @@ def main() -> None:
             st.caption(t("cloud_badge", lang))
         st.divider()
 
-        if st.button(t("refresh_btn", lang), use_container_width=True):
-            get_or_load_engine(force_reload=True)
+        if st.button(t("refresh_btn", lang), **BTN_STRETCH):
+            get_or_load_engine(force_reload=True, fast_refit=False)
             st.rerun()
 
-    engine = get_or_load_engine(force_reload=False)
+    engine = get_or_load_engine(force_reload=False, fast_refit=False)
 
     with st.sidebar:
         st.subheader(t("lib_status", lang))
@@ -1005,18 +1077,18 @@ def main() -> None:
                 data=export_str.encode("utf-8"),
                 file_name=f"echotaste_profile_{time.strftime('%Y%m%d')}.json",
                 mime="application/json",
-                use_container_width=True,
+                **DL_STRETCH,
             )
             up_json = st.file_uploader(t("backup_ul", lang), type=["json"], key="profile_upload")
             replace_mode = st.checkbox(t("backup_replace", lang), value=False)
-            if up_json is not None and st.button(t("backup_apply", lang), use_container_width=True):
+            if up_json is not None and st.button(t("backup_apply", lang), **BTN_STRETCH):
                 try:
                     merged, added_n = core.merge_imported_profile(
                         cur_lib, up_json.getvalue().decode("utf-8"), replace=replace_mode
                     )
                     save_active_library(merged)
                     st.toast(t("backup_ok", lang).format(n=added_n))
-                    get_or_load_engine(force_reload=True)
+                    get_or_load_engine(force_reload=True, fast_refit=False)
                     st.rerun()
                 except Exception:
                     st.error(t("backup_err", lang))
@@ -1032,61 +1104,74 @@ def main() -> None:
     ])
 
     # ==========================================================================
-    # TAB 1: My Sound DNA & Zero-Local-File Track Search + Starter Presets
+    # TAB 1: My Sound DNA, Starter Presets & Enter-to-Search
     # ==========================================================================
     with tab1:
-        # One-Click Starter Presets (expanded when library is empty)
+        # Show welcome guide ABOVE presets & search when empty so directional copy ("아래/below/下の") matches 100%
+        if not engine.is_fitted:
+            st.warning(f"### {t('empty_title', lang)}\n{t('empty_desc', lang)}")
+
         with st.expander(t("preset_header", lang), expanded=not engine.is_fitted):
-            pcols = st.columns(len(core.STARTER_PRESETS))
-            for pcol, (pkey, pmeta) in zip(pcols, core.STARTER_PRESETS.items()):
-                if pcol.button(pmeta[lang], key=f"preset_{pkey}", use_container_width=True):
-                    with st.spinner("Loading preset tracks..."):
-                        tracks = core.fetch_starter_preset_tracks(pkey)
+            p1, p2, p3 = st.columns(3)
+            preset_buttons = [
+                (p1, "shoegaze", t("preset_shoegaze", lang)),
+                (p2, "idm", t("preset_idm", lang)),
+                (p3, "indie", t("preset_indie", lang)),
+            ]
+            for pcol, pkey, plbl in preset_buttons:
+                if pcol.button(plbl, key=f"preset_{pkey}", **BTN_STRETCH):
+                    with st.spinner("Loading starter tracks..."):
+                        items = core.resolve_starter_preset(pkey)
                         added_cnt = 0
-                        for tr in tracks:
-                            if add_to_active_library("online_refs", tr):
+                        for it in items:
+                            if add_to_active_library("online_refs", it):
                                 added_cnt += 1
-                    st.toast(t("preset_loaded", lang).format(n=added_cnt))
-                    get_or_load_engine(force_reload=True)
+                    st.toast(t("preset_done", lang).format(n=added_cnt))
+                    get_or_load_engine(force_reload=True, fast_refit=False)
                     st.rerun()
 
         with st.expander(t("add_online_header", lang), expanded=not engine.is_fitted):
-            scol1, scol2 = st.columns([4, 1])
-            q = scol1.text_input("search_q", placeholder=t("search_placeholder", lang), label_visibility="collapsed")
-            if scol2.button(t("search_btn", lang), use_container_width=True) and q.strip():
+            # st.form allows pressing Enter immediately inside text_input to search!
+            with st.form("tab1_search_form", border=False):
+                scol1, scol2 = st.columns([4, 1])
+                q = scol1.text_input("search_q", placeholder=t("search_placeholder", lang), label_visibility="collapsed")
+                submitted = scol2.form_submit_button(t("search_btn", lang), **SUBMIT_STRETCH)
+            if submitted and q.strip():
                 with st.spinner("Searching..."):
                     st.session_state["online_search_results"] = core.search_deezer_tracks(q.strip(), limit=8)
 
             search_res = st.session_state.get("online_search_results", [])
+            ref_ids_now = {str(tr["id"]) for tr in engine.ref_tracks if tr["source"] == "online"}
+            con_ids_now = {str(tr["id"]) for tr in engine.contrast_tracks if tr["source"] == "online"}
+
             for item in search_res:
-                r1, r2, r3, r4 = st.columns([2.8, 2.8, 1.2, 1.2])
-                r1.markdown(f"**{item['artist']}** — {item['title']}")
+                r1, r2, r3, r4 = st.columns([2.9, 2.5, 1.0, 1.0])
+                status_tag = ""
+                if item["id"] in ref_ids_now:
+                    status_tag = f"  `{t('badge_liked', lang)}`"
+                elif item["id"] in con_ids_now:
+                    status_tag = f"  `{t('badge_contrast', lang)}`"
+                r1.markdown(f"**{item['artist']}** — {item['title']}{status_tag}")
                 if item.get("preview"):
-                    render_secure_audio_player(r2, item["preview"], f"search_{item['id']}")
-                if r3.button(t("btn_like", lang), key=f"s_like_{item['id']}", use_container_width=True):
+                    render_custom_audio_player(r2, item["preview"], f"search_{item['id']}")
+                if r3.button(t("btn_like", lang), key=f"s_like_{item['id']}", **BTN_STRETCH):
                     if add_to_active_library("online_refs", item):
-                        st.session_state["online_search_results"] = [
-                            x for x in search_res if x["id"] != item["id"]
-                        ]
+                        st.session_state["online_search_results"] = [x for x in search_res if x["id"] != item["id"]]
                         st.toast(t("added_like", lang))
-                        get_or_load_engine(force_reload=True)
+                        get_or_load_engine(force_reload=True, fast_refit=True)
                         st.rerun()
                     else:
                         st.toast(t("already_added", lang))
-                if r4.button(t("btn_contrast", lang), key=f"s_con_{item['id']}", use_container_width=True):
+                if r4.button(t("btn_contrast", lang), key=f"s_con_{item['id']}", **BTN_STRETCH):
                     if add_to_active_library("online_contrast", item):
-                        st.session_state["online_search_results"] = [
-                            x for x in search_res if x["id"] != item["id"]
-                        ]
+                        st.session_state["online_search_results"] = [x for x in search_res if x["id"] != item["id"]]
                         st.toast(t("added_con", lang))
-                        get_or_load_engine(force_reload=True)
+                        get_or_load_engine(force_reload=True, fast_refit=True)
                         st.rerun()
                     else:
                         st.toast(t("already_added", lang))
 
-        if not engine.is_fitted:
-            st.warning(f"### {t('empty_title', lang)}\n{t('empty_desc', lang)}")
-        else:
+        if engine.is_fitted:
             st.subheader(t("dna_section", lang))
             g = engine.global_dna
             d1, d2, d3, d4 = st.columns(4)
@@ -1101,20 +1186,24 @@ def main() -> None:
 
             st.divider()
             st.subheader(t("vibe_section", lang))
-            cols = st.columns(len(engine.archetypes))
-            for col, arch in zip(cols, engine.archetypes):
-                ad = arch["dna"]
-                with col.container(border=True):
-                    st.markdown(f"#### Type {arch['id']} · {arch['names'][lang]}")
-                    st.caption(f"**{arch['count']} {t('tracks_unit', lang)}** ({arch['share_pct']}%)")
-                    st.progress(int(ad["Texture"]) / 100.0, text=f"{t('axis_texture', lang)}: {ad['Texture']:.0f}")
-                    st.progress(int(ad["Space"]) / 100.0, text=f"{t('axis_space', lang)}: {ad['Space']:.0f}")
-                    st.progress(int(ad["Rhythm"]) / 100.0, text=f"{t('axis_rhythm', lang)}: {ad['Rhythm']:.0f}")
-                    st.progress(int(ad["Tone"]) / 100.0, text=f"{t('axis_tone', lang)}: {ad['Tone']:.0f}")
-                    samples = ", ".join(arch["tracks"][:5])
-                    if len(arch["tracks"]) > 5:
-                        samples += f" (+{len(arch['tracks']) - 5})"
-                    st.caption(f"**{t('rep_tracks', lang)}:** {samples}")
+            n_arch = len(engine.archetypes)
+            cols_per_row = 2 if n_arch == 4 else max(1, n_arch)
+            for row_start in range(0, n_arch, cols_per_row):
+                row_items = engine.archetypes[row_start:row_start + cols_per_row]
+                cols = st.columns(cols_per_row)
+                for col, arch in zip(cols, row_items):
+                    ad = arch["dna"]
+                    with col.container(border=True):
+                        st.markdown(f"#### Type {arch['id']} · {arch['names'][lang]}")
+                        st.caption(f"**{arch['count']} {t('tracks_unit', lang)}** ({arch['share_pct']}%)")
+                        st.progress(int(ad["Texture"]) / 100.0, text=f"{t('axis_texture', lang)}: {ad['Texture']:.0f}")
+                        st.progress(int(ad["Space"]) / 100.0, text=f"{t('axis_space', lang)}: {ad['Space']:.0f}")
+                        st.progress(int(ad["Rhythm"]) / 100.0, text=f"{t('axis_rhythm', lang)}: {ad['Rhythm']:.0f}")
+                        st.progress(int(ad["Tone"]) / 100.0, text=f"{t('axis_tone', lang)}: {ad['Tone']:.0f}")
+                        samples = ", ".join(arch["tracks"][:5])
+                        if len(arch["tracks"]) > 5:
+                            samples += f" (+{len(arch['tracks']) - 5})"
+                        st.caption(f"**{t('rep_tracks', lang)}:** {samples}")
 
             st.divider()
             st.subheader(t("map_section", lang))
@@ -1141,7 +1230,7 @@ def main() -> None:
                             bucket = "online_refs" if tr["source"] == "online" else "local_refs"
                             if lc2.button(t("remove_btn", lang), key=f"rm_r_{tr['id']}"):
                                 remove_from_active_library(bucket, tr["id"])
-                                get_or_load_engine(force_reload=True)
+                                get_or_load_engine(force_reload=True, fast_refit=True)
                                 st.rerun()
                 with mcol2:
                     st.markdown(f"**👎 {t('con_songs', lang)} ({len(engine.contrast_tracks)})**")
@@ -1157,11 +1246,20 @@ def main() -> None:
                             bucket = "online_contrast" if tr["source"] == "online" else "local_contrast"
                             if lc2.button(t("remove_btn", lang), key=f"rm_c_{tr['id']}"):
                                 remove_from_active_library(bucket, tr["id"])
-                                get_or_load_engine(force_reload=True)
+                                get_or_load_engine(force_reload=True, fast_refit=True)
                                 st.rerun()
 
+                n_skipped = len(lib.get("dismissed", []))
+                if n_skipped > 0:
+                    st.divider()
+                    if st.button(t("clear_skipped_btn", lang).format(n=n_skipped), key="clear_skipped"):
+                        lib["dismissed"] = []
+                        save_active_library(lib)
+                        st.toast(t("cleared_skipped_msg", lang))
+                        st.rerun()
+
     # ==========================================================================
-    # TAB 2: Discover Hidden Gems (Real-Time Re-Ranking + Undo + Secure Player)
+    # TAB 2: Discover Hidden Gems (Enter-to-Run + Strict Dedup + Fast Live Re-Rank)
     # ==========================================================================
     with tab2:
         st.caption(t("disc_intro", lang))
@@ -1188,10 +1286,7 @@ def main() -> None:
                 )
 
             st.divider()
-            dismissed_ids: Set[str] = st.session_state.setdefault("dismissed_ids", set())
-            known_online_ids = {
-                str(tr["id"]) for tr in engine.ref_tracks + engine.contrast_tracks if tr["source"] == "online"
-            } | dismissed_ids
+            eval_ids, eval_fps = core.collect_evaluated_sets(get_active_library(), engine)
 
             if disc_mode == "online":
                 sub_strategy = st.radio(
@@ -1200,74 +1295,101 @@ def main() -> None:
                     format_func=lambda s: t("online_artist", lang) if s == "artists" else t("online_kw", lang),
                     horizontal=True,
                 )
-                oc1, oc2, oc3 = st.columns([3, 1.5, 1.2])
-                if sub_strategy == "artists":
-                    default_seeds = engine.suggest_seed_artists(target_arch_id=target_arch_id, max_seeds=4)
-                    seeds_raw = oc1.text_input(
-                        t("seed_input", lang),
-                        value=default_seeds,
-                        key=f"seeds_input_{target_arch_id}_{len(engine.ref_tracks)}",
-                    )
-                    max_fans = oc2.slider(
-                        t("max_fans", lang),
-                        min_value=5000, max_value=250000, value=60000, step=5000,
-                        help=t("help_max_fans", lang),
-                    )
-                else:
-                    kw_raw = oc1.text_input(t("kw_input", lang), value="shoegaze, dream pop, ethereal wave")
-                    max_fans = 80000
-                max_n = oc3.slider(t("scan_count", lang), min_value=10, max_value=50, value=24, step=2)
-
-                if st.button(t("start_online", lang), type="primary"):
-                    exclude_set = {tr["name"].lower() for tr in engine.ref_tracks}
-                    status_box = st.empty()
-                    prog = st.progress(0.0)
+                with st.form("online_disc_form", border=False):
+                    oc1, oc2, oc3 = st.columns([3.0, 1.5, 1.1])
                     if sub_strategy == "artists":
-                        seeds = [s.strip() for s in seeds_raw.split(",") if s.strip()]
-                        cands = core.gather_obscure_by_artists_balanced(
-                            seeds, min_fans=200, max_fans=max_fans, max_candidates=max_n,
-                            exclude_names=exclude_set, exclude_ids=known_online_ids,
-                            status_cb=lambda m: status_box.info(m),
+                        suggested = engine.suggest_seed_artists(target_archetype_id=target_arch_id, max_artists=4)
+                        default_seeds = ", ".join(suggested)
+                        seeds_raw = oc1.text_input(
+                            t("seed_input", lang),
+                            value=default_seeds,
+                            placeholder=t("seed_placeholder", lang),
+                            key=f"seed_input_{target_arch_id}_{len(engine.ref_tracks)}",
+                        )
+                        max_fans = oc2.slider(
+                            t("max_fans", lang),
+                            min_value=5000, max_value=250000, value=60000, step=5000,
+                            help=t("help_max_fans", lang),
                         )
                     else:
+                        kw_raw = oc1.text_input(t("kw_input", lang), value="shoegaze, dream pop, ethereal wave")
+                        max_fans = 80000
+                    max_n = oc3.slider(t("scan_count", lang), min_value=10, max_value=50, value=24, step=2)
+                    run_online_btn = st.form_submit_button(t("start_online", lang), type="primary")
+
+                if run_online_btn:
+                    if sub_strategy == "artists":
+                        seeds = [s.strip() for s in seeds_raw.split(",") if s.strip()]
+                        if not seeds:
+                            st.warning(t("need_seed", lang))
+                            cands = []
+                        else:
+                            status_box = st.empty()
+                            cands = core.gather_obscure_by_artists_balanced(
+                                seeds, min_fans=200, max_fans=max_fans, max_candidates=max_n,
+                                exclude_ids=eval_ids, exclude_fps=eval_fps,
+                                status_cb=lambda m: status_box.info(m),
+                            )
+                            status_box.empty()
+                    else:
                         kws = [k.strip() for k in kw_raw.split(",") if k.strip()]
-                        status_box.info("Searching tracks...")
-                        cands = core.gather_obscure_by_keywords(
-                            kws, max_candidates=max_n, exclude_names=exclude_set, exclude_ids=known_online_ids
-                        )
+                        if not kws:
+                            st.warning(t("need_seed", lang))
+                            cands = []
+                        else:
+                            with st.spinner("Searching tracks..."):
+                                cands = core.gather_obscure_by_keywords(
+                                    kws, max_candidates=max_n, exclude_ids=eval_ids, exclude_fps=eval_fps
+                                )
 
-                    results = []
-                    for i, c in enumerate(cands, 1):
-                        prog.progress(i / max(len(cands), 1), text=f"({i}/{len(cands)}) {c['artist']} - {c['title']}")
-                        data, _, _ = core.load_or_compute_preview_track(c["id"], c["preview"], CACHE_DIR, engine.tdrc)
-                        if data is None:
-                            continue
-                        sc = engine.score_candidate(data, target_archetype_id=target_arch_id, lang=lang)
-                        results.append({"mode": "online", **c, **sc})
-
-                    status_box.empty()
-                    prog.empty()
-                    results.sort(key=lambda r: r["total_score"], reverse=True)
-                    st.session_state["disc_results"] = results
-                    st.session_state["disc_ran_once"] = True
+                    if not cands:
+                        if (sub_strategy == "artists" and seeds_raw.strip()) or (sub_strategy == "keywords" and kw_raw.strip()):
+                            st.warning(t("no_new_online", lang))
+                    else:
+                        prog = st.progress(0.0)
+                        results = []
+                        mcache = get_mem_cache()
+                        for i, c in enumerate(cands, 1):
+                            prog.progress(i / len(cands), text=f"({i}/{len(cands)}) {c['artist']} - {c['title']}")
+                            data, _, _ = core.load_or_compute_preview_track(
+                                c["id"], c["preview"], CACHE_DIR, engine.tdrc, mem_cache=mcache
+                            )
+                            if data is None:
+                                continue
+                            sc = engine.score_candidate(data, target_archetype_id=target_arch_id, lang=lang)
+                            results.append({"mode": "online", "score_delta": 0.0, **c, **sc})
+                        prog.empty()
+                        results.sort(key=lambda r: r["total_score"], reverse=True)
+                        st.session_state["disc_results"] = results
+                        st.session_state["disc_target_arch_id"] = target_arch_id
+                        st.session_state["disc_ran_once"] = True
             else:
-                lc1, lc2, lc3 = st.columns([3.2, 1.2, 1.4])
-                folder_raw = lc1.text_input(t("local_folder", lang), placeholder=r"D:\Music\Shoegaze&Dreampop")
-                max_n_loc = lc2.number_input(t("scan_count", lang), min_value=5, max_value=500, value=40, step=5)
-                do_shuffle = lc3.checkbox(t("local_shuffle", lang), value=True)
+                with st.form("local_disc_form", border=False):
+                    lc1, lc2, lc3 = st.columns([3.2, 1.2, 1.4])
+                    folder_raw = lc1.text_input(t("local_folder", lang), placeholder=r"D:\Music\Shoegaze&Dreampop")
+                    max_n_loc = lc2.number_input(t("scan_count", lang), min_value=5, max_value=500, value=40, step=5)
+                    do_shuffle = lc3.checkbox(t("local_shuffle", lang), value=True)
+                    run_local_btn = st.form_submit_button(t("start_local", lang), type="primary")
 
-                if st.button(t("start_local", lang), type="primary"):
+                if run_local_btn:
                     target_dir = Path(folder_raw.strip().strip('"').strip("'")).expanduser()
                     if not target_dir.exists() or not target_dir.is_dir():
                         st.error(t("folder_not_found", lang))
                     else:
-                        known_stems = {tr["name"].lower() for tr in engine.ref_tracks + engine.contrast_tracks}
-                        all_files = [
-                            p for p in target_dir.rglob("*")
-                            if p.is_file() and p.suffix.lower() in core.AUDIO_EXTS
-                            and core.clean_track_title(p.stem).lower() not in known_stems
-                            and str(p) not in dismissed_ids
-                        ]
+                        all_files = []
+                        for p in target_dir.rglob("*"):
+                            if not (p.is_file() and p.suffix.lower() in core.AUDIO_EXTS):
+                                continue
+                            if str(p) in eval_ids:
+                                continue
+                            p_art = core.parse_artist_from_local_path(p)
+                            p_title = core.clean_track_title(p.stem)
+                            p_fp = core.track_fingerprint(p_art, p_title)
+                            p_t_only = core.normalize_text_token(p_title)
+                            if (p_fp and p_fp in eval_fps) or (p_t_only and p_t_only in eval_fps):
+                                continue
+                            all_files.append(p)
+
                         if not all_files:
                             st.warning(t("no_new_files", lang))
                         else:
@@ -1283,15 +1405,17 @@ def main() -> None:
 
                             prog = st.progress(0.0)
                             results = []
+                            mcache = get_mem_cache()
                             for i, fp in enumerate(scan_files, 1):
                                 prog.progress(i / len(scan_files), text=f"({i}/{len(scan_files)}) {fp.name}")
                                 try:
-                                    data, _ = core.load_or_compute_30s_local_3pt(fp, CACHE_DIR, engine.tdrc)
+                                    data, _ = core.load_or_compute_30s_local_3pt(fp, CACHE_DIR, engine.tdrc, mem_cache=mcache)
                                 except Exception:
                                     continue
                                 sc = engine.score_candidate(data, target_archetype_id=target_arch_id, lang=lang)
                                 results.append({
                                     "mode": "local",
+                                    "score_delta": 0.0,
                                     "id": str(fp),
                                     "path": str(fp),
                                     "artist": fp.parent.name,
@@ -1304,125 +1428,142 @@ def main() -> None:
                             prog.empty()
                             results.sort(key=lambda r: r["total_score"], reverse=True)
                             st.session_state["disc_results"] = results
+                            st.session_state["disc_target_arch_id"] = target_arch_id
                             st.session_state["disc_ran_once"] = True
 
-            # Render Discovery Queue
+            # Render Discovery Queue (Fast Live Re-Ranking + Undo + Persistent Dismiss)
             results = st.session_state.get("disc_results", [])
-            if results:
+            has_undo = "undo_snapshot" in st.session_state
+            if results or has_undo:
                 st.divider()
-                top_n = min(15, len(results))
-                rh1, rh_undo, rh2 = st.columns([2.6, 1.2, 1.2])
+                rh1, rh_undo, rh2 = st.columns([2.6, 1.3, 1.3])
                 rh1.subheader(f"✨ {t('results_header', lang)} ({len(results)})")
+                if has_undo and rh_undo.button(t("btn_undo", lang), **BTN_STRETCH):
+                    apply_undo(lang)
+                    st.rerun()
 
-                if st.session_state.get("last_disc_action"):
-                    if rh_undo.button(t("btn_undo", lang), use_container_width=True):
-                        perform_undo(target_arch_id, lang)
-                        st.toast(t("undo_done", lang))
-                        st.rerun()
+                if results:
+                    buf = io.StringIO()
+                    writer = csv.DictWriter(buf, fieldnames=[
+                        "rank", "total_score", "score_A", "score_B", "best_arch_id",
+                        "artist", "title", "fans", "est_bpm", "diff_note", "link",
+                    ])
+                    writer.writeheader()
+                    for rk, r in enumerate(results, 1):
+                        writer.writerow({
+                            "rank": rk, "total_score": r["total_score"], "score_A": r["score_A"],
+                            "score_B": r["score_B"], "best_arch_id": r["best_arch_id"],
+                            "artist": r["artist"], "title": r["title"], "fans": r.get("fans", -1),
+                            "est_bpm": r["est_bpm"], "diff_note": r["diff_note"], "link": r.get("link", ""),
+                        })
+                    rh2.download_button(
+                        t("download_csv", lang),
+                        data=buf.getvalue().encode("utf-8-sig"),
+                        file_name=f"echotaste_discover_{time.strftime('%Y%m%d_%H%M')}.csv",
+                        mime="text/csv",
+                        **DL_STRETCH,
+                    )
 
-                buf = io.StringIO()
-                writer = csv.DictWriter(buf, fieldnames=[
-                    "rank", "total_score", "score_A", "score_B", "best_arch_id",
-                    "artist", "title", "fans", "est_bpm", "diff_note", "link",
-                ])
-                writer.writeheader()
-                for rk, r in enumerate(results, 1):
-                    writer.writerow({
-                        "rank": rk, "total_score": r["total_score"], "score_A": r["score_A"],
-                        "score_B": r["score_B"], "best_arch_id": r["best_arch_id"],
-                        "artist": r["artist"], "title": r["title"], "fans": r.get("fans", -1),
-                        "est_bpm": r["est_bpm"], "diff_note": r["diff_note"], "link": r.get("link", ""),
-                    })
-                rh2.download_button(
-                    t("download_csv", lang),
-                    data=buf.getvalue().encode("utf-8-sig"),
-                    file_name=f"echotaste_discover_{time.strftime('%Y%m%d_%H%M')}.csv",
-                    mime="text/csv",
-                    use_container_width=True,
-                )
+                    top_n = min(15, len(results))
+                    active_target_id = st.session_state.get("disc_target_arch_id", target_arch_id)
 
-                for rank_i, r in enumerate(results[:top_n], 1):
-                    with st.container(border=True):
-                        col_info, col_play, col_fb = st.columns([3.0, 2.3, 1.8])
-                        fan_badge = f" · 👥 {r['fans']:,}" if r.get("fans", -1) >= 0 else ""
-                        col_info.markdown(
-                            f"**#{rank_i} &nbsp; {r['artist']} — {r['title']}**  "
-                            f"`{r['total_score']:.1f}%` &nbsp; *(Type {r['best_arch_id']} · {r['est_bpm']} BPM{fan_badge})*"
-                        )
-                        dna = r["dna"]
-                        col_info.caption(
-                            f"{t('score_balance', lang)}: **{r['score_A']:.0f}** | "
-                            f"{t('score_flow', lang)}: **{r['score_B']:.0f}**  ·  "
-                            f"{t('axis_texture', lang)} {dna['Texture']:.0f} / "
-                            f"{t('axis_space', lang)} {dna['Space']:.0f} / "
-                            f"{t('axis_rhythm', lang)} {dna['Rhythm']:.0f} / "
-                            f"{t('axis_tone', lang)} {dna['Tone']:.0f}  ·  "
-                            f"*{r['diff_note']}*"
-                        )
+                    for rank_i, r in enumerate(results[:top_n], 1):
+                        with st.container(border=True):
+                            col_info, col_play, col_fb = st.columns([3.0, 2.2, 1.9])
+                            fan_badge = f" · 👥 {r['fans']:,}" if r.get("fans", -1) >= 0 else ""
+                            delta = float(r.get("score_delta", 0.0))
+                            if delta >= 0.5:
+                                delta_badge = f" &nbsp; :green[▲+{delta:.1f}]"
+                            elif delta <= -0.5:
+                                delta_badge = f" &nbsp; :red[▼{delta:.1f}]"
+                            else:
+                                delta_badge = ""
 
-                        if r["mode"] == "online":
-                            if r.get("preview"):
-                                render_secure_audio_player(col_play, r["preview"], f"disc_{r['id']}")
-                            if r.get("link"):
-                                col_play.markdown(f"[{t('open_link', lang)} ↗]({r['link']})")
-                        else:
-                            play_key = f"play_loc_{r['id']}"
-                            if col_play.button(t("load_local_audio", lang), key=play_key, use_container_width=True):
-                                st.session_state[f"loaded_{play_key}"] = True
-                            if st.session_state.get(f"loaded_{play_key}"):
-                                fp = Path(r["path"])
-                                if fp.exists():
-                                    col_play.audio(fp.read_bytes())
-
-                        fb_item = (
-                            {
-                                "id": r["id"], "artist": r["artist"], "title": r["title"],
-                                "preview": r.get("preview", ""), "link": r.get("link", ""),
-                            }
-                            if r["mode"] == "online"
-                            else {"path": r["path"], "title": r["title"]}
-                        )
-                        b_like = "online_refs" if r["mode"] == "online" else "local_refs"
-                        b_con = "online_contrast" if r["mode"] == "online" else "local_contrast"
-                        key_val = r["id"] if r["mode"] == "online" else r["path"]
-
-                        fb1, fb2 = col_fb.columns(2)
-                        if fb1.button(t("btn_like", lang), key=f"d_like_{r['id']}", use_container_width=True):
-                            add_to_active_library(b_like, fb_item)
-                            push_undo_action({"record": r, "bucket": b_like, "key_val": key_val})
-                            dismiss_from_discovery(r["id"])
-                            eng = get_or_load_engine(force_reload=True)
-                            rescore_remaining_discovery(eng, target_arch_id, lang)
-                            st.toast(t("added_like", lang))
-                            st.rerun()
-                        if fb2.button(t("btn_contrast", lang), key=f"d_con_{r['id']}", use_container_width=True):
-                            add_to_active_library(b_con, fb_item)
-                            push_undo_action({"record": r, "bucket": b_con, "key_val": key_val})
-                            dismiss_from_discovery(r["id"])
-                            eng = get_or_load_engine(force_reload=True)
-                            rescore_remaining_discovery(eng, target_arch_id, lang)
-                            st.toast(t("added_con", lang))
-                            st.rerun()
-                        if col_fb.button(t("btn_skip", lang), key=f"d_skip_{r['id']}", use_container_width=True):
-                            push_undo_action({"record": r, "bucket": None, "key_val": key_val})
-                            dismiss_from_discovery(r["id"])
-                            st.toast(t("skipped_msg", lang))
-                            st.rerun()
-
-                if len(results) >= 6:
-                    with st.expander(t("show_bottom3", lang)):
-                        for r in results[-3:]:
-                            st.write(
-                                f"• **{r['total_score']:.1f}%** ({t('score_balance', lang)} {r['score_A']:.0f} / "
-                                f"{t('score_flow', lang)} {r['score_B']:.0f}) — "
-                                f"{r['artist']} - {r['title']}  *({r['diff_note']})*"
+                            col_info.markdown(
+                                f"**#{rank_i} &nbsp; {r['artist']} — {r['title']}**  "
+                                f"`{r['total_score']:.1f}%`{delta_badge} &nbsp; "
+                                f"*(Type {r['best_arch_id']} · {r['est_bpm']} BPM{fan_badge})*"
                             )
-            elif st.session_state.get("disc_ran_once"):
-                st.success(t("all_reviewed", lang))
-                if st.session_state.get("last_disc_action"):
-                    if st.button(t("btn_undo", lang)):
-                        perform_undo(target_arch_id, lang)
-                        st.rerun()
+                            dna = r["dna"]
+                            col_info.caption(
+                                f"{t('score_balance', lang)} **{r['score_A']:.0f}** | "
+                                f"{t('score_flow', lang)} **{r['score_B']:.0f}** · "
+                                f"{t('axis_texture', lang)} {dna['Texture']:.0f} / "
+                                f"{t('axis_space', lang)} {dna['Space']:.0f} / "
+                                f"{t('axis_rhythm', lang)} {dna['Rhythm']:.0f} / "
+                                f"{t('axis_tone', lang)} {dna['Tone']:.0f} · "
+                                f"*{r['diff_note']}*"
+                            )
+
+                            if r["mode"] == "online":
+                                if r.get("preview"):
+                                    render_custom_audio_player(col_play, r["preview"], f"disc_{r['id']}")
+                                if r.get("link"):
+                                    col_play.markdown(f"[{t('open_link', lang)}]({r['link']})")
+                            else:
+                                play_key = f"play_loc_{r['id']}"
+                                if col_play.button(t("load_local_audio", lang), key=play_key, **BTN_STRETCH):
+                                    st.session_state[f"loaded_{play_key}"] = True
+                                if st.session_state.get(f"loaded_{play_key}"):
+                                    fp = Path(r["path"])
+                                    if fp.exists():
+                                        col_play.audio(fp.read_bytes())
+
+                            fb_item = (
+                                {
+                                    "id": r["id"], "artist": r["artist"], "title": r["title"],
+                                    "preview": r.get("preview", ""), "link": r.get("link", ""),
+                                }
+                                if r["mode"] == "online"
+                                else {"path": r["path"], "artist": r["artist"], "title": r["title"]}
+                            )
+                            b_like = "online_refs" if r["mode"] == "online" else "local_refs"
+                            b_con = "online_contrast" if r["mode"] == "online" else "local_contrast"
+
+                            fb1, fb2 = col_fb.columns(2)
+                            if fb1.button(t("btn_like", lang), key=f"d_like_{r['id']}", **BTN_STRETCH):
+                                push_undo_snapshot()
+                                add_to_active_library(b_like, fb_item)
+                                remove_from_discovery_queue(r["id"])
+                                new_eng = get_or_load_engine(force_reload=True, fast_refit=True)
+                                st.session_state["disc_results"] = new_eng.rescore_discovery_results(
+                                    st.session_state.get("disc_results", []),
+                                    CACHE_DIR, target_archetype_id=active_target_id, lang=lang,
+                                    mem_cache=get_mem_cache(),
+                                )
+                                st.toast(t("added_like", lang))
+                                st.rerun()
+                            if fb2.button(t("btn_contrast", lang), key=f"d_con_{r['id']}", **BTN_STRETCH):
+                                push_undo_snapshot()
+                                add_to_active_library(b_con, fb_item)
+                                remove_from_discovery_queue(r["id"])
+                                new_eng = get_or_load_engine(force_reload=True, fast_refit=True)
+                                st.session_state["disc_results"] = new_eng.rescore_discovery_results(
+                                    st.session_state.get("disc_results", []),
+                                    CACHE_DIR, target_archetype_id=active_target_id, lang=lang,
+                                    mem_cache=get_mem_cache(),
+                                )
+                                st.toast(t("added_con", lang))
+                                st.rerun()
+                            if col_fb.button(t("btn_skip", lang), key=f"d_skip_{r['id']}", **BTN_STRETCH):
+                                push_undo_snapshot()
+                                add_to_active_library("dismissed", {
+                                    "id": r["id"], "artist": r["artist"], "title": r["title"],
+                                })
+                                remove_from_discovery_queue(r["id"])
+                                st.toast(t("skipped_msg", lang))
+                                st.rerun()
+
+                    if len(results) >= 6:
+                        with st.expander(t("show_bottom3", lang)):
+                            for r in results[-3:]:
+                                st.write(
+                                    f"• **{r['total_score']:.1f}%** ({t('score_balance', lang)} {r['score_A']:.0f} / "
+                                    f"{t('score_flow', lang)} {r['score_B']:.0f}) — "
+                                    f"{r['artist']} - {r['title']}  *({r['diff_note']})*"
+                                )
+                elif st.session_state.get("disc_ran_once"):
+                    st.success(t("all_reviewed", lang))
 
     # ==========================================================================
     # TAB 3: Demo / Self-Composed Sound Coach
@@ -1473,7 +1614,8 @@ def main() -> None:
                 with st.spinner(f"Analyzing {selected_name}..."):
                     if selected_path is not None:
                         demo_data, _, _ = core.load_or_compute_local_track(
-                            selected_path, "demo", CACHE_DIR, engine.tdrc, make_hard_negs=False
+                            selected_path, "demo", CACHE_DIR, engine.tdrc,
+                            make_hard_negs=False, mem_cache=get_mem_cache(),
                         )
                     else:
                         suffix = Path(selected_name).suffix or ".wav"
@@ -1521,7 +1663,7 @@ def main() -> None:
                         with wc.container(border=True):
                             st.markdown(f"**⏱ {core.fmt_mmss(w['time'])}** &nbsp; `{w['score']:.0f} / 100`")
                             st.caption(w["top_issue_friendly"])
-                            if st.button(f"{t('jump_listen', lang)} ({core.fmt_mmss(w['start_sec'])})", key=f"jump_{i}", use_container_width=True):
+                            if st.button(f"{t('jump_listen', lang)} ({core.fmt_mmss(w['start_sec'])})", key=f"jump_{i}", **BTN_STRETCH):
                                 st.session_state["coach_jump_sec"] = int(w["start_sec"])
 
                     jump_sec = int(st.session_state.get("coach_jump_sec", 0))

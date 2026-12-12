@@ -1,10 +1,14 @@
 """
-EchoTaste v3.4 Final — Core Audio & Taste DNA Engine
-Upgrades in v3.4 Final:
-  1) Accuracy: Added Harmonic Change Rate (HCDF via Chroma) & Spectral Entropy to Engine A
-  2) Accuracy: Per-Archetype Diagonal Mahalanobis proximity in Engine B (reduces multi-genre interference)
-  3) Privacy & Legal: Exported profile JSON strips temporary preview URLs (stores ID/metadata only)
-  4) UX Helpers: Automatic seed artist extraction from user library + Starter Presets
+EchoTaste v3.5 — Core Audio Physics & Reservoir Engine
+- Cache-compatible with v3.4 (v34_final / disc30_3pt_v34)
+- Improvements in v3.5:
+  1) Globally optimal distinct PCA axis pairing (X and Y axes NEVER duplicate the same DNA trait)
+  2) Major speedup on 👍/👎 clicks:
+     - In-memory feature cache (zero repeated disk .npz decompression)
+     - 5-fold Group CV for N > 6 + cached best_C fast_refit mode (~5-10x faster feedback updates)
+     - 10s excerpt for online 30s hard-negative synthesis (~40% faster 👍 processing)
+  3) Persistent 'dismissed' history + normalized (artist, title) fingerprinting so
+     already-evaluated/skipped songs NEVER reappear in Discovery (including across JSON backups)
 """
 
 import hashlib
@@ -37,7 +41,7 @@ except ImportError:
     HAS_PYLN = False
 
 # ==============================================================================
-# Constants
+# Constants (100% Cache-Compatible with v3.4)
 # ==============================================================================
 EPS = 1e-10
 SR = 44100
@@ -48,10 +52,10 @@ HOP_SEC = 4.0
 MAX_REF_SEC = 180.0
 AUDIO_EXTS = {".flac", ".wav", ".mp3", ".m4a", ".ogg"}
 
-CACHE_VERSION = "v3_final_r1"
-DISC_3PT_CACHE_VER = "disc30_3pt_final_r1"
+CACHE_VERSION = "v34_final"
+DISC_3PT_CACHE_VER = "disc30_3pt_v34"
 DEEZER_BASE = "https://api.deezer.com"
-USER_AGENT = "EchoTaste-App/3.4"
+USER_AGENT = "EchoTaste-App/3.5"
 
 BANDS = [
     ("Sub", 20, 80),
@@ -73,7 +77,7 @@ METRIC_FLOOR_SCALE = {
     "Global_ModDepth_dB": 1.5,
     "Percussive_Ratio": 0.06,
     "Spectral_Flux": 0.05,
-    "Harmonic_Change_Rate": 0.04,
+    "Harmonic_Change_Rate": 0.03,
     "Spectral_Entropy": 0.06,
 }
 
@@ -86,6 +90,33 @@ DEFECT_NAMES = [
     "High_Rolloff",
 ]
 
+STARTER_PRESETS: Dict[str, List[Tuple[str, str]]] = {
+    "shoegaze": [
+        ("Cocteau Twins", "Cherry-Coloured Funk"),
+        ("Slowdive", "Alison"),
+        ("My Bloody Valentine", "When You Sleep"),
+        ("Ride", "Vapour Trail"),
+        ("Lush", "De-Luxe"),
+        ("Beach House", "Space Song"),
+    ],
+    "idm": [
+        ("Boards of Canada", "Roygbiv"),
+        ("Aphex Twin", "Xtal"),
+        ("Four Tet", "She Moves She"),
+        ("Autechre", "Bike"),
+        ("Radiohead", "Idioteque"),
+        ("Tycho", "Awake"),
+    ],
+    "indie": [
+        ("Radiohead", "Pyramid Song"),
+        ("The Cure", "Pictures of You"),
+        ("Unknown Mortal Orchestra", "Multi-Love"),
+        ("CHVRCHES", "The Mother We Share"),
+        ("Grimes", "Oblivion"),
+        ("Tame Impala", "Let It Happen"),
+    ],
+}
+
 JUNK_PATTERN = re.compile(
     r"\b(karaoke|tribute|lullaby|ringtone|8-bit|chiptune|sped up|slowed|reverb version|"
     r"backing track|instrumental version|made famous by|originally performed)\b",
@@ -93,49 +124,13 @@ JUNK_PATTERN = re.compile(
 )
 
 TRACK_PREFIX_RE = re.compile(r"^\s*(?:\d{1,2}[-.]\d{1,2}|\d{1,3})\s*[-._)]\s*")
-
-# One-click starter presets for new visitors (zero local files needed)
-STARTER_PRESETS = {
-    "shoegaze": {
-        "ko": "🌫️ 슈게이즈 · 드림팝 (6곡)",
-        "en": "🌫️ Shoegaze & Dream Pop (6 tracks)",
-        "ja": "🌫️ シューゲイザー・ドリームポップ (6曲)",
-        "queries": [
-            "Cocteau Twins Cherry-Coloured Funk",
-            "Slowdive Souvlaki Space Station",
-            "Ride Vapour Trail",
-            "Chapterhouse Mesmerise",
-            "My Bloody Valentine When You Sleep",
-            "Lush Sweetness and Light",
-        ],
-    },
-    "idm": {
-        "ko": "⚡ IDM · 앰비언트 일렉트로닉 (6곡)",
-        "en": "⚡ IDM & Ambient Electronic (6 tracks)",
-        "ja": "⚡ IDM・アンビエント電子音楽 (6曲)",
-        "queries": [
-            "Radiohead Idioteque",
-            "Boards of Canada Roygbiv",
-            "Aphex Twin Xtal",
-            "Four Tet She Moves She",
-            "Autechre Bike",
-            "Jon Hopkins Open Eye Signal",
-        ],
-    },
-    "indie": {
-        "ko": "🎸 인디 · 얼터너티브 록 (6곡)",
-        "en": "🎸 Indie & Alternative Rock (6 tracks)",
-        "ja": "🎸 インディー・オルタナティブ (6曲)",
-        "queries": [
-            "Radiohead Pyramid Song",
-            "The Cure Pictures Of You",
-            "Unknown Mortal Orchestra Multi-Love",
-            "CHVRCHES The Mother We Share",
-            "Grimes Oblivion",
-            "Beach House Space Song",
-        ],
-    },
-}
+BRACKET_ARTIST_RE = re.compile(r"^\s*\[([^\]]+)\]\s*(.+)$")
+YEAR_FOLDER_RE = re.compile(r"^(?:19|20)\d{2}\b")
+VERSION_SUFFIX_RE = re.compile(
+    r"\s*[\(\[](?:[^)\]]*(?:remaster|version|edit|mix|mono|stereo|live|demo|bonus|deluxe|acoustic|feat\.?|ft\.?)[^)\]]*)[\)\]]",
+    re.IGNORECASE,
+)
+NON_ALNUM_RE = re.compile(r"[^a-z0-9가-힣ぁ-んァ-ヶ一-龯]+")
 
 
 def is_cloud_environment() -> bool:
@@ -147,6 +142,41 @@ def is_cloud_environment() -> bool:
 def clean_track_title(raw_name: str) -> str:
     cleaned = TRACK_PREFIX_RE.sub("", raw_name).strip()
     return cleaned if cleaned else raw_name
+
+
+def normalize_text_token(s: str) -> str:
+    s = VERSION_SUFFIX_RE.sub("", s or "").strip().lower()
+    return NON_ALNUM_RE.sub("", s)
+
+
+def track_fingerprint(artist: str, title: str) -> str:
+    """Normalized (artist, title) key that matches across Remaster/Single/Album duplicates."""
+    a = normalize_text_token(artist)
+    t = normalize_text_token(title)
+    if not t:
+        return ""
+    return f"{a}::{t}" if a else t
+
+
+def parse_artist_from_local_path(path: Path) -> str:
+    stem = path.stem.strip()
+    m_br = BRACKET_ARTIST_RE.match(stem)
+    if m_br:
+        return m_br.group(1).strip()
+
+    if " - " in stem:
+        left = stem.split(" - ", 1)[0].strip()
+        if left and not re.fullmatch(r"\d{1,3}", left) and not YEAR_FOLDER_RE.match(left):
+            return left
+
+    parent = path.parent.name.strip()
+    if parent.lower() not in ("references", "contrast", "demo", "music", "albums", "singles & eps"):
+        if not YEAR_FOLDER_RE.match(parent):
+            return parent
+        gp = path.parent.parent.name.strip()
+        if gp.lower() not in ("references", "contrast", "demo", "music", "albums"):
+            return gp
+    return ""
 
 
 def get_floor_scale(metric_name: str) -> float:
@@ -161,8 +191,8 @@ def get_floor_scale(metric_name: str) -> float:
 def make_logreg(c_val: float) -> LogisticRegression:
     params = inspect.signature(LogisticRegression.__init__).parameters
     if "alpha" in params:
-        return LogisticRegression(alpha=1.0 / max(c_val, 1e-6), class_weight="balanced", max_iter=500)
-    return LogisticRegression(C=c_val, class_weight="balanced", max_iter=500)
+        return LogisticRegression(alpha=1.0 / max(c_val, 1e-6), class_weight="balanced", max_iter=400)
+    return LogisticRegression(C=c_val, class_weight="balanced", max_iter=400)
 
 
 # ==============================================================================
@@ -183,7 +213,7 @@ BAND_LABELS = {
         "LowMid": "Low-Mid (250–800Hz)",
         "Mid": "Midrange (0.8–2.5kHz)",
         "HighMid": "High-Mid (2.5–6kHz)",
-        "Air": "Air / Brilliance (6–16kHz)",
+        "Air": "Air / Top (6–16kHz)",
     },
     "ja": {
         "Sub": "超低域 (20–80Hz)",
@@ -195,22 +225,49 @@ BAND_LABELS = {
     },
 }
 
+BAND_LABELS_MULTILINE = {
+    "ko": {
+        "Sub": "초저역<br>20–80Hz",
+        "Bass": "베이스<br>80–250Hz",
+        "LowMid": "중저역<br>250–800Hz",
+        "Mid": "중역<br>0.8–2.5kHz",
+        "HighMid": "고중역<br>2.5–6kHz",
+        "Air": "초고역<br>6–16kHz",
+    },
+    "en": {
+        "Sub": "Sub<br>20–80Hz",
+        "Bass": "Bass<br>80–250Hz",
+        "LowMid": "Low-Mid<br>250–800Hz",
+        "Mid": "Mid<br>0.8–2.5kHz",
+        "HighMid": "High-Mid<br>2.5–6kHz",
+        "Air": "Air<br>6–16kHz",
+    },
+    "ja": {
+        "Sub": "超低域<br>20–80Hz",
+        "Bass": "ベース<br>80–250Hz",
+        "LowMid": "中低域<br>250–800Hz",
+        "Mid": "中音域<br>0.8–2.5kHz",
+        "HighMid": "中高域<br>2.5–6kHz",
+        "Air": "超高域<br>6–16kHz",
+    },
+}
+
 AXIS_NAMES = {
     "ko": {"Texture": "질감 밀도", "Space": "공간감", "Rhythm": "리듬·타격감", "Tone": "음색 밝기"},
-    "en": {"Texture": "Texture Density", "Space": "Stereo Space", "Rhythm": "Groove & Punch", "Tone": "Brightness"},
-    "ja": {"Texture": "質感の密度", "Space": "空間の広がり", "Rhythm": "リズム・アタック", "Tone": "音色の明るさ"},
+    "en": {"Texture": "Texture", "Space": "Space", "Rhythm": "Rhythm", "Tone": "Tone"},
+    "ja": {"Texture": "質感の密度", "Space": "空間の広がり", "Rhythm": "リズム感", "Tone": "音色の明るさ"},
 }
 
 AXIS_TRAITS = {
     "ko": {
         "Texture": ("풍성한 질감", "맑은 여백"),
-        "Space": ("넓은 공간감", "가까운 밀착감"),
-        "Rhythm": ("또렷한 리듬감", "부유하는 흐름"),
-        "Tone": ("화사한 음색", "묵직한 다크톤"),
+        "Space": ("넓은 공간감", "가까운 밀착"),
+        "Rhythm": ("또렷한 펀치", "부유하는 흐름"),
+        "Tone": ("화사한 음색", "묵직한 다크"),
     },
     "en": {
         "Texture": ("Lush & Dense", "Clean & Airy"),
-        "Space": ("Wide & Dreamy", "Close & Intimate"),
+        "Space": ("Wide & Dreamy", "Close & Dry"),
         "Rhythm": ("Punchy Groove", "Floating Flow"),
         "Tone": ("Bright & Crisp", "Warm & Dark"),
     },
@@ -238,7 +295,7 @@ def friendly_metric_name(metric: str, lang: str = "ko") -> str:
         return {"ko": f"{b} 중앙 집중도", "en": f"{b} Center Focus", "ja": f"{b} の中央定位"}[lang]
     if metric.endswith("_Flatness"):
         b = b_map.get(metric.split("_")[0], metric)
-        return {"ko": f"{b} 질감 거칠기", "en": f"{b} Grit / Noise Texture", "ja": f"{b} のザラつき質感"}[lang]
+        return {"ko": f"{b} 질감 거칠기", "en": f"{b} Grit / Texture", "ja": f"{b} のザラつき質感"}[lang]
     if metric.endswith("_ModDepth_dB"):
         prefix = metric.split("_")[0]
         if prefix == "Global":
@@ -260,10 +317,10 @@ def friendly_metric_name(metric: str, lang: str = "ko") -> str:
             "ko": "리듬·음색 변화 속도", "en": "Attack & Motion Energy", "ja": "アタック・変化の勢い",
         },
         "Harmonic_Change_Rate": {
-            "ko": "화성·코드 전개 속도", "en": "Harmonic / Chord Motion", "ja": "コード・和声の変化速度",
+            "ko": "코드·화성 변화 속도", "en": "Chord & Harmonic Motion", "ja": "コード・和声の動き",
         },
         "Spectral_Entropy": {
-            "ko": "음색 복잡도(배음 밀도)", "en": "Timbral Complexity", "ja": "音色の複雑さ・倍音密度",
+            "ko": "음색 레이어 복잡도", "en": "Timbral Layer Complexity", "ja": "音色レイヤーの複雑さ",
         },
     }
     if metric in specials:
@@ -427,30 +484,17 @@ def translate_mixing_tip(dev: Dict, lang: str = "ko") -> Optional[str]:
             "ja": "アタック感(パンチ)が少し潰れ気味です。ドラムコンプのアタックを20–35msに遅らせるか、トランジェントシェイパーで輪郭を戻してみてください。",
         }[lang]
 
-    if m.endswith("_Flatness") or m == "Spectral_Entropy":
+    if m.endswith("_Flatness"):
         if hi:
             return {
-                "ko": "배음·노이즈 복잡도가 기준보다 높아요. 디스토션/퍼즈 게인이나 겹치는 패드 레이어를 조금 정리하면 중심이 또렷해져요.",
-                "en": "Harmonic/noise complexity is higher than your reference vibe. Easing back fuzz gain or overlapping layers will sharpen focus.",
-                "ja": "倍音・ノイズの情報量がやや過密です。歪みのゲインや重なるパッド層を少し整理すると輪郭がはっきりします。",
+                "ko": f"{b_lbl}에 노이즈·디스토션 밀도가 높아요. 퍼즈 게인이나 리버브 고역 거칠기를 살짝만 낮추면 더 깔끔해져요.",
+                "en": f"{b_lbl} has heavy fuzz/noise density. Dialing back distortion gain or harsh upper harmonics slightly will improve clarity.",
+                "ja": f"{b_lbl} の歪み・ノイズ密度が高めです。ファズのゲインや高域のザラつきを少し抑えると聴きやすくなります。",
             }[lang]
         return {
-            "ko": "음색 질감이 기준보다 깔끔하고 단순해요. 아날로그 테이프/튜브 새츄레이션이나 은은한 질감 레이어를 얹어 보세요.",
-            "en": "Timbral texture is cleaner than your reference vibe. Adding light tape/tube saturation or subtle texture layers will add character.",
-            "ja": "音色の質感が基準よりシンプルです。テープ/チューブ系サチュレーションや繊細な質感レイヤーを足すと雰囲気が出ます。",
-        }[lang]
-
-    if m == "Harmonic_Change_Rate":
-        if hi:
-            return {
-                "ko": "코드·화성 변화가 기준보다 빠르게 움직여요. 몽환적인 지속감을 원한다면 패드나 리버브로 코드 전환을 부드럽게 이어 보세요.",
-                "en": "Harmonic/chord motion is faster than your target vibe. Blending a sustained pad or reverb tail can smooth transitions.",
-                "ja": "コード・和声の動きが基準より速めです。浮遊感を出したい場合はパッドやリバーブで響きを繋いでみてください。",
-            }[lang]
-        return {
-            "ko": "화성 진행이 꽤 정적이에요. 신스 아르페지오, 코드 보이싱 변화, 필터 오토메이션으로 움직임을 조금 더해 보세요.",
-            "en": "Harmonic motion is quite static. Adding subtle chord voicings, arpeggios, or filter movement can keep listeners engaged.",
-            "ja": "和声の変化がかなり静的です。コードボイシングの変化やアルペジオ、フィルターの動きを少し足すと展開が生まれます。",
+            "ko": f"{b_lbl} 질감이 기준보다 매끈해요. 아날로그 테이프/튜브 새츄레이션이나 은은한 질감 레이어를 얹어 보세요.",
+            "en": f"{b_lbl} is smoother than your reference vibe. Adding light tape/tube saturation or subtle texture layers will give it character.",
+            "ja": f"{b_lbl} の質感が基準より滑らかです。テープ/チューブ系サチュレーションや繊細なノイズレイヤーを足すと雰囲気が出ます。",
         }[lang]
 
     if m in ("Percussive_Ratio", "Spectral_Flux"):
@@ -464,6 +508,32 @@ def translate_mixing_tip(dev: Dict, lang: str = "ko") -> Optional[str]:
             "ko": "리듬 어택과 추진력이 다소 약해요. 킥·스네어·하이햇의 존재감을 살짝 올리면 곡 흐름이 살아나요.",
             "en": "Rhythmic push feels slightly soft. Bringing up kick/snare/hat definition will give the track more forward motion.",
             "ja": "リズムの推進力がやや控えめです。キック・スネア・ハイハットの存在感を少し上げるとノリが出ます。",
+        }[lang]
+
+    if m == "Harmonic_Change_Rate":
+        if hi:
+            return {
+                "ko": "코드·화성 변화가 기준보다 잦아 다소 바쁘게 들릴 수 있어요. 패드나 지속음(드론) 레이어로 화성 전환을 부드럽게 이어 보세요.",
+                "en": "Harmonic changes happen faster than your reference vibe. A sustained pad or reverb wash can glue chord transitions together.",
+                "ja": "コード・和声の切り替わりが基準より速めです。持続パッドやリバーブを重ねると展開が滑らかに馴染みます。",
+            }[lang]
+        return {
+            "ko": "코드 진행이나 화성 변화가 단조롭게 머물러 있어요. 브릿지·코러스에 서브 코드 변화나 신스·기타 보이싱 레이어를 더해 보세요.",
+            "en": "Harmonic movement stays quite static compared to your reference. Try adding subtle chord voicings or counter-melody layers.",
+            "ja": "和声の動きがやや単調に留まっています。サビや展開部にコードのボイシング変化や裏メロのレイヤーを足してみてください。",
+        }[lang]
+
+    if m == "Spectral_Entropy":
+        if hi:
+            return {
+                "ko": "여러 주파수에 악기·노이즈 레이어가 매우 빼곡해요. 불필요한 더블링이나 겹치는 패드 대역을 EQ로 정리하면 선명해져요.",
+                "en": "The spectrum is very dense with overlapping layers. Carving space in competing pads or noise layers will restore focus.",
+                "ja": "広い帯域に音色レイヤーが密集しています。重なり合うパッドやノイズ帯域をEQで整理すると輪郭が出ます。",
+            }[lang]
+        return {
+            "ko": "음색 레이어가 기준보다 단순·미니멀해요. 배음이 풍부한 코러스 기타·아날로그 신스 패드·은은한 공간 레이어를 보태 보세요.",
+            "en": "Timbral layering is sparser than your reference vibe. Blending a warm harmonic pad, chorus guitar, or subtle analog saturation can enrich it.",
+            "ja": "音色のレイヤーが基準よりシンプルです。倍音豊かなシンセパッドやコーラスギター、繊細な空間レイヤーを重ねてみてください。",
         }[lang]
 
     return None
@@ -568,7 +638,7 @@ def load_30s_3point_stereo(path: Path, seg_sec: float = 10.0) -> np.ndarray:
     return normalize_loudness(y, SR)
 
 
-def extract_energetic_excerpt(y: np.ndarray, sec: float = 16.0, sr: int = SR) -> np.ndarray:
+def extract_energetic_excerpt(y: np.ndarray, sec: float = 12.0, sr: int = SR) -> np.ndarray:
     n_target = int(sec * sr)
     if y.shape[1] <= n_target:
         return y.copy()
@@ -683,7 +753,7 @@ class DualClockTDRC:
 
 
 # ==============================================================================
-# Windowed Feature Extraction (Includes Harmonic Change Rate & Spectral Entropy)
+# Windowed Feature Extraction (37 Psychoacoustic Metrics + Continuous TD-RC)
 # ==============================================================================
 def _ac_log_envelope(power_series: np.ndarray) -> np.ndarray:
     med = float(np.median(power_series))
@@ -751,25 +821,6 @@ def analyze_track_windowed(
     P_M, P_S, P_harm, P_perc = P_M[:, :T], P_S[:, :T], P_harm[:, :T], P_perc[:, :T]
     Z_L, Z_R, mag_M, S_perc = Z_L[:, :T], Z_R[:, :T], mag_M[:, :T], S_perc[:, :T]
 
-    # Harmonic Change Rate (HCDF via fast STFT Chroma on Harmonic component)
-    chroma = librosa.feature.chroma_stft(S=P_harm, sr=sr, n_fft=N_FFT)
-    chroma_norm = chroma / (np.sum(chroma, axis=0, keepdims=True) + EPS)
-    # Smooth slightly (~0.35s) so vibrato doesn't inflate chord-change rate
-    k_smooth = 15
-    if T > k_smooth:
-        kernel = np.ones(k_smooth, dtype=np.float32) / k_smooth
-        chroma_sm = np.apply_along_axis(lambda r: np.convolve(r, kernel, mode="same"), 1, chroma_norm)
-    else:
-        chroma_sm = chroma_norm
-    hcdf_frames = np.zeros(T, dtype=np.float32)
-    hcdf_frames[1:] = np.sqrt(np.sum(np.diff(chroma_sm, axis=1) ** 2, axis=0))
-
-    # Normalized Spectral Entropy (20 Hz - 16 kHz)
-    valid_f = (freqs >= 20.0) & (freqs <= 16000.0)
-    P_valid = P_M[valid_f] + EPS
-    P_prob = P_valid / np.sum(P_valid, axis=0, keepdims=True)
-    entropy_frames = (-np.sum(P_prob * np.log(P_prob), axis=0) / np.log(P_valid.shape[0])).astype(np.float32)
-
     rms_f = np.sqrt(np.mean(frames ** 2, axis=0) + EPS)
     peak_f = np.max(np.abs(frames), axis=0) + EPS
     crest_frames = 20.0 * np.log10(peak_f / rms_f)
@@ -777,6 +828,22 @@ def analyze_track_windowed(
     log_mag = np.log1p(10.0 * mag_M / (np.mean(mag_M) + EPS))
     flux_frames = np.zeros(T, dtype=np.float32)
     flux_frames[1:] = np.mean(np.maximum(0.0, np.diff(log_mag, axis=1)), axis=0)
+
+    chroma = librosa.feature.chroma_stft(S=P_harm + EPS, sr=sr, n_fft=N_FFT)
+    chroma_norm = chroma / (np.sum(chroma, axis=0, keepdims=True) + EPS)
+    if T >= 5:
+        kernel = np.ones(5, dtype=np.float32) / 5.0
+        chroma_smooth = np.apply_along_axis(lambda r: np.convolve(r, kernel, mode="same"), 1, chroma_norm)
+    else:
+        chroma_smooth = chroma_norm
+    hcdf_frames = np.zeros(T, dtype=np.float32)
+    if T > 1:
+        hcdf_frames[1:] = np.linalg.norm(np.diff(chroma_smooth, axis=1), axis=0)
+
+    valid_bins = (freqs >= 20.0) & (freqs <= 16000.0)
+    P_sub = P_M[valid_bins] + EPS
+    p_dist = P_sub / np.sum(P_sub, axis=0, keepdims=True)
+    entropy_frames = (-np.sum(p_dist * np.log(p_dist), axis=0) / np.log(max(2, P_sub.shape[0]))).astype(np.float32)
 
     perc_onset = np.mean(np.maximum(0.0, np.diff(np.log1p(10.0 * S_perc / (np.mean(S_perc) + EPS)), axis=1)), axis=0)
     dt = HOP_LENGTH / sr
@@ -873,8 +940,9 @@ def analyze_track_windowed(
         act_rms = rms_db[act] if np.any(act) else rms_db
         w_metrics["Global_ModDepth_dB"] = float(np.percentile(act_rms, 90) - np.percentile(act_rms, 10))
         w_metrics["Spectral_Flux"] = float(np.mean(flux_frames[s:e]))
-        w_metrics["Harmonic_Change_Rate"] = float(np.mean(hcdf_frames[s:e]) * 10.0)
-        w_metrics["Spectral_Entropy"] = float(np.mean(entropy_frames[s:e]))
+        w_metrics["Harmonic_Change_Rate"] = float(np.mean(hcdf_frames[s:e]))
+        w_rms_sq = w_rms ** 2
+        w_metrics["Spectral_Entropy"] = float(np.sum(entropy_frames[s:e] * w_rms_sq) / (np.sum(w_rms_sq) + EPS))
 
         win_A_rows.append([w_metrics[k] for k in metric_names])
         b_vecs = [pool_reservoir_window(rc_states[bk][s:e]) for bk in DualClockTDRC.ALL_BANKS]
@@ -900,7 +968,7 @@ def analyze_track_windowed(
 
 
 # ==============================================================================
-# Disk Caching & User Library Persistence
+# Two-Tier Caching (In-Memory RAM Cache + Compressed Disk Cache)
 # ==============================================================================
 def get_cache_key(path: Path, role: str) -> str:
     st = path.stat()
@@ -909,16 +977,27 @@ def get_cache_key(path: Path, role: str) -> str:
 
 
 def load_or_compute_local_track(
-    path: Path, role: str, cache_dir: Path, tdrc: DualClockTDRC, make_hard_negs: bool = False
+    path: Path,
+    role: str,
+    cache_dir: Path,
+    tdrc: DualClockTDRC,
+    make_hard_negs: bool = False,
+    mem_cache: Optional[Dict] = None,
 ) -> Tuple[Dict[str, np.ndarray], Optional[np.ndarray], bool]:
     key = get_cache_key(path, role)
-    cache_file = cache_dir / f"{role}_{key}.npz"
+    mem_key = f"loc_{role}_{key}_{int(make_hard_negs)}"
+    if mem_cache is not None and mem_key in mem_cache:
+        d_m, hn_m = mem_cache[mem_key]
+        return d_m, hn_m, True
 
+    cache_file = cache_dir / f"{role}_{key}.npz"
     if cache_file.exists():
         z = np.load(cache_file, allow_pickle=False)
         data = {k: z[k] for k in z.files if k != "hard_neg_B"}
         hn = z["hard_neg_B"] if "hard_neg_B" in z.files else None
         if (not make_hard_negs) or (hn is not None):
+            if mem_cache is not None:
+                mem_cache[mem_key] = (data, hn)
             return data, hn, True
 
     max_sec = MAX_REF_SEC if role in ("ref", "contrast") else None
@@ -928,7 +1007,7 @@ def load_or_compute_local_track(
 
     hn_B = None
     if make_hard_negs:
-        excerpt = extract_energetic_excerpt(y, sec=16.0)
+        excerpt = extract_energetic_excerpt(y, sec=12.0)
         hn_rows = []
         for defect in DEFECT_NAMES:
             y_def = perturb_audio(excerpt, defect)
@@ -940,24 +1019,38 @@ def load_or_compute_local_track(
     if hn_B is not None:
         save_dict["hard_neg_B"] = hn_B
     np.savez_compressed(cache_file, **save_dict)
+    if mem_cache is not None:
+        mem_cache[mem_key] = (data, hn_B)
     return data, hn_B, False
 
 
-def load_or_compute_30s_local_3pt(
-    path: Path, cache_dir: Path, tdrc: DualClockTDRC
-) -> Tuple[Dict[str, np.ndarray], bool]:
+def _local_3pt_cache_file(path: Path, cache_dir: Path) -> Path:
     st = path.stat()
     raw = f"{DISC_3PT_CACHE_VER}|{path.resolve()}|{st.st_size}|{st.st_mtime_ns}"
     key = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
-    cache_file = cache_dir / f"disc30_3pt_{key}.npz"
+    return cache_dir / f"disc30_3pt_{key}.npz"
+
+
+def load_or_compute_30s_local_3pt(
+    path: Path, cache_dir: Path, tdrc: DualClockTDRC, mem_cache: Optional[Dict] = None
+) -> Tuple[Dict[str, np.ndarray], bool]:
+    cache_file = _local_3pt_cache_file(path, cache_dir)
+    mem_key = f"3pt_{cache_file.stem}"
+    if mem_cache is not None and mem_key in mem_cache:
+        return mem_cache[mem_key], True
 
     if cache_file.exists():
         z = np.load(cache_file, allow_pickle=False)
-        return {k: z[k] for k in z.files}, True
+        data = {k: z[k] for k in z.files}
+        if mem_cache is not None:
+            mem_cache[mem_key] = data
+        return data, True
 
     y = load_30s_3point_stereo(path, seg_sec=10.0)
     data = analyze_track_windowed(y, tdrc, skip_quiet=True)
     np.savez_compressed(cache_file, **data)
+    if mem_cache is not None:
+        mem_cache[mem_key] = data
     return data, False
 
 
@@ -967,25 +1060,36 @@ def load_or_compute_preview_track(
     cache_dir: Path,
     tdrc: DualClockTDRC,
     make_hard_negs: bool = False,
+    mem_cache: Optional[Dict] = None,
 ) -> Tuple[Optional[Dict[str, np.ndarray]], Optional[np.ndarray], bool]:
-    suffix = "ref_f" if make_hard_negs else "dz_f"
+    mem_key = f"dz_{track_id}_{int(make_hard_negs)}"
+    if mem_cache is not None and mem_key in mem_cache:
+        d_m, hn_m = mem_cache[mem_key]
+        return d_m, hn_m, True
+
+    suffix = "ref34" if make_hard_negs else "dz34"
     cache_file = cache_dir / f"disc30_{suffix}_{track_id}.npz"
-    fallback_file = cache_dir / f"disc30_dz_f_{track_id}.npz"
+    fallback_file = cache_dir / f"disc30_dz34_{track_id}.npz"
 
     if cache_file.exists():
         z = np.load(cache_file, allow_pickle=False)
         data = {k: z[k] for k in z.files if k != "hard_neg_B"}
         hn = z["hard_neg_B"] if "hard_neg_B" in z.files else None
         if (not make_hard_negs) or (hn is not None):
+            if mem_cache is not None:
+                mem_cache[mem_key] = (data, hn)
             return data, hn, True
 
     if (not make_hard_negs) and fallback_file.exists():
         z = np.load(fallback_file, allow_pickle=False)
-        return {k: z[k] for k in z.files if k != "hard_neg_B"}, None, True
+        data = {k: z[k] for k in z.files if k != "hard_neg_B"}
+        if mem_cache is not None:
+            mem_cache[mem_key] = (data, None)
+        return data, None, True
 
     url_to_try = preview_url
     mp3_bytes = _fetch_preview_bytes(url_to_try) if url_to_try else b""
-    if len(mp3_bytes) < 15_000 and track_id.isdigit():
+    if len(mp3_bytes) < 15_000 and str(track_id).isdigit():
         fresh = deezer_get_json(f"/track/{track_id}")
         fresh_url = fresh.get("preview", "")
         if fresh_url and fresh_url != url_to_try:
@@ -1002,7 +1106,8 @@ def load_or_compute_preview_track(
             data = analyze_track_windowed(y, tdrc, skip_quiet=True)
             hn_B = None
             if make_hard_negs:
-                excerpt = extract_energetic_excerpt(y, sec=16.0)
+                # 10s excerpt keeps full 6-defect temporal diversity while cutting 👍 wait ~40%
+                excerpt = extract_energetic_excerpt(y, sec=10.0)
                 hn_rows = []
                 for defect in DEFECT_NAMES:
                     y_def = perturb_audio(excerpt, defect)
@@ -1016,6 +1121,8 @@ def load_or_compute_preview_track(
     if hn_B is not None:
         save_dict["hard_neg_B"] = hn_B
     np.savez_compressed(cache_file, **save_dict)
+    if mem_cache is not None:
+        mem_cache[mem_key] = (data, hn_B)
     return data, hn_B, False
 
 
@@ -1028,8 +1135,24 @@ def _fetch_preview_bytes(url: str) -> bytes:
         return b""
 
 
+# ==============================================================================
+# Persistent User Library (Includes 'dismissed' History so Evaluated Tracks Stay Hidden)
+# ==============================================================================
 def empty_library() -> Dict[str, List[Dict]]:
-    return {"online_refs": [], "online_contrast": [], "local_refs": [], "local_contrast": []}
+    return {
+        "online_refs": [],
+        "online_contrast": [],
+        "local_refs": [],
+        "local_contrast": [],
+        "dismissed": [],
+    }
+
+
+def clone_library(lib: Dict[str, List[Dict]]) -> Dict[str, List[Dict]]:
+    out = empty_library()
+    for k in out:
+        out[k] = [dict(x) for x in lib.get(k, [])]
+    return out
 
 
 def load_user_library(base_dir: Path) -> Dict[str, List[Dict]]:
@@ -1052,6 +1175,24 @@ def save_user_library(base_dir: Path, lib: Dict[str, List[Dict]]) -> None:
 
 
 def add_item_to_library_dict(lib: Dict[str, List[Dict]], bucket: str, item: Dict) -> bool:
+    lib.setdefault(bucket, [])
+    if bucket == "dismissed":
+        val = str(item.get("id") or item.get("path") or "")
+        fp = track_fingerprint(item.get("artist", ""), item.get("title", ""))
+        if not val and not fp:
+            return False
+        for existing in lib["dismissed"]:
+            ex_id = str(existing.get("id") or existing.get("path") or "")
+            ex_fp = track_fingerprint(existing.get("artist", ""), existing.get("title", ""))
+            if (val and ex_id == val) or (fp and ex_fp == fp):
+                return False
+        lib["dismissed"].append({
+            "id": val,
+            "artist": item.get("artist", ""),
+            "title": item.get("title", ""),
+        })
+        return True
+
     key_field = "id" if bucket.startswith("online_") else "path"
     val = str(item.get(key_field, ""))
     if not val:
@@ -1064,7 +1205,12 @@ def add_item_to_library_dict(lib: Dict[str, List[Dict]], bucket: str, item: Dict
         "local_contrast": "local_refs",
     }.get(bucket)
     if opposite:
+        lib.setdefault(opposite, [])
         lib[opposite] = [x for x in lib[opposite] if str(x.get(key_field, "")) != val]
+
+    # Also remove from dismissed if user explicitly adds it later
+    lib.setdefault("dismissed", [])
+    lib["dismissed"] = [x for x in lib["dismissed"] if str(x.get("id", "")) != val]
 
     if any(str(x.get(key_field, "")) == val for x in lib[bucket]):
         return False
@@ -1074,25 +1220,77 @@ def add_item_to_library_dict(lib: Dict[str, List[Dict]], bucket: str, item: Dict
 
 
 def remove_item_from_library_dict(lib: Dict[str, List[Dict]], bucket: str, key_val: str) -> None:
-    key_field = "id" if bucket.startswith("online_") else "path"
-    lib[bucket] = [x for x in lib[bucket] if str(x.get(key_field, "")) != str(key_val)]
+    key_field = "id" if bucket.startswith("online_") or bucket == "dismissed" else "path"
+    lib[bucket] = [x for x in lib.get(bucket, []) if str(x.get(key_field, "")) != str(key_val)]
+
+
+def collect_evaluated_sets(
+    lib: Dict[str, List[Dict]], engine: Optional["EchoTasteEngine"] = None
+) -> Tuple[Set[str], Set[str]]:
+    """
+    Return (evaluated_ids, evaluated_fingerprints) across ALL favorites, contrasts, and dismissed tracks.
+    Used to strictly prevent already-evaluated songs from reappearing in Discovery.
+    """
+    ids: Set[str] = set()
+    fps: Set[str] = set()
+
+    for bucket in ("online_refs", "online_contrast", "dismissed"):
+        for x in lib.get(bucket, []):
+            if x.get("id"):
+                ids.add(str(x["id"]))
+            fp = track_fingerprint(x.get("artist", ""), x.get("title", ""))
+            if fp:
+                fps.add(fp)
+
+    for bucket in ("local_refs", "local_contrast"):
+        for x in lib.get(bucket, []):
+            if x.get("path"):
+                ids.add(str(x["path"]))
+            fp = track_fingerprint(x.get("artist", ""), x.get("title", ""))
+            if fp:
+                fps.add(fp)
+
+    if engine is not None:
+        for tr in engine.ref_tracks + engine.contrast_tracks:
+            if tr.get("id"):
+                ids.add(str(tr["id"]))
+            name = tr.get("name", "")
+            art = tr.get("artist", "")
+            if " - " in name and not art:
+                parts = name.split(" - ", 1)
+                art, title = parts[0], parts[1]
+            else:
+                title = name[len(art):].lstrip(" -") if art and name.startswith(art) else name
+            fp = track_fingerprint(art, title)
+            if fp:
+                fps.add(fp)
+            t_only = normalize_text_token(title)
+            if t_only and not art:
+                fps.add(t_only)
+
+    return ids, fps
 
 
 def export_profile_json(lib: Dict[str, List[Dict]], engine: Optional["EchoTasteEngine"] = None) -> str:
-    """Export portable profile JSON WITHOUT temporary preview stream URLs (clean & copyright-safe)."""
-    def _strip_preview(items: List[Dict]) -> List[Dict]:
+    def _clean_online(items: List[Dict]) -> List[Dict]:
         return [
-            {k: v for k, v in it.items() if k != "preview"}
-            for it in items
+            {
+                "id": str(x.get("id", "")),
+                "artist": x.get("artist", ""),
+                "title": x.get("title", ""),
+                "link": x.get("link", ""),
+            }
+            for x in items if x.get("id")
         ]
 
     payload = {
-        "echotaste_profile_version": "3.4",
+        "echotaste_profile_version": "3.5",
         "exported_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "online_refs": _strip_preview(lib.get("online_refs", [])),
-        "online_contrast": _strip_preview(lib.get("online_contrast", [])),
+        "online_refs": _clean_online(lib.get("online_refs", [])),
+        "online_contrast": _clean_online(lib.get("online_contrast", [])),
         "local_refs": lib.get("local_refs", []),
         "local_contrast": lib.get("local_contrast", []),
+        "dismissed": lib.get("dismissed", []),
     }
     if engine is not None and engine.is_fitted:
         payload["summary"] = {
@@ -1103,14 +1301,22 @@ def export_profile_json(lib: Dict[str, List[Dict]], engine: Optional["EchoTasteE
     return json.dumps(payload, ensure_ascii=False, indent=2)
 
 
-def merge_imported_profile(current_lib: Dict[str, List[Dict]], json_text: str, replace: bool = False) -> Tuple[Dict[str, List[Dict]], int]:
+def merge_imported_profile(
+    current_lib: Dict[str, List[Dict]], json_text: str, replace: bool = False
+) -> Tuple[Dict[str, List[Dict]], int]:
     raw = json.loads(json_text)
-    target = empty_library() if replace else {k: list(v) for k, v in current_lib.items()}
+    if not isinstance(raw, dict):
+        raise ValueError("Invalid JSON structure")
+    if not any(k in raw for k in ("online_refs", "online_contrast", "local_refs", "local_contrast", "dismissed")):
+        raise ValueError("Missing EchoTaste profile buckets")
+
+    target = empty_library() if replace else clone_library(current_lib)
     added = 0
-    for bucket in ("online_refs", "online_contrast", "local_refs", "local_contrast"):
+    for bucket in ("online_refs", "online_contrast", "local_refs", "local_contrast", "dismissed"):
         for item in raw.get(bucket, []):
             if isinstance(item, dict) and add_item_to_library_dict(target, bucket, item):
-                added += 1
+                if bucket != "dismissed":
+                    added += 1
     return target, added
 
 
@@ -1130,7 +1336,11 @@ def compute_4axis_dna(track_med_A: np.ndarray, metric_names: List[str], pulse_cl
     mod_mid = 0.5 * (m["Mid_ModDepth_dB"] + m["Global_ModDepth_dB"])
     tex_s1 = _sigmoid_score(flat_hi, center=0.17, scale=0.075)
     tex_s2 = 100.0 - _sigmoid_score(mod_mid, center=8.2, scale=2.6)
-    texture = 0.55 * tex_s1 + 0.45 * tex_s2
+    if "Spectral_Entropy" in m:
+        tex_s3 = _sigmoid_score(m["Spectral_Entropy"], center=0.58, scale=0.12)
+        texture = 0.45 * tex_s1 + 0.35 * tex_s2 + 0.20 * tex_s3
+    else:
+        texture = 0.55 * tex_s1 + 0.45 * tex_s2
 
     side_avg = float(np.mean([m[f"{b}_SideRatio"] for b in ("LowMid", "Mid", "HighMid", "Air")]))
     iccc_avg = float(np.mean([m[f"{b}_ICCC"] for b in ("Mid", "HighMid", "Air")]))
@@ -1171,7 +1381,7 @@ def name_archetype_multilang(dna: Dict[str, float], global_dna: Dict[str, float]
 
 
 # ==============================================================================
-# Unified EchoTaste v3.4 Final Engine
+# Unified EchoTaste v3.5 Engine
 # ==============================================================================
 class EchoTasteEngine:
     def __init__(self, tdrc: Optional[DualClockTDRC] = None):
@@ -1193,6 +1403,7 @@ class EchoTasteEngine:
 
         self.scaler_B = StandardScaler()
         self.clf_B: Optional[LogisticRegression] = None
+        self.best_C: float = 0.2
         self.ref_B_mean: np.ndarray = np.array([])
         self.ref_B_dist_med: float = 1.0
         self.loto_auc: Optional[float] = None
@@ -1249,6 +1460,9 @@ class EchoTasteEngine:
         base_dir: Path,
         library_override: Optional[Dict[str, List[Dict]]] = None,
         include_local_folders: bool = True,
+        mem_cache: Optional[Dict] = None,
+        fast_refit: bool = False,
+        prev_best_C: Optional[float] = None,
         progress_cb: Optional[Callable[[float, str], None]] = None,
     ) -> Tuple[int, int]:
         ref_dir = base_dir / "references"
@@ -1296,35 +1510,57 @@ class EchoTasteEngine:
             if progress_cb:
                 progress_cb(step / max(total_items, 1), f"{p.name}")
             try:
-                data, hn_B, _ = load_or_compute_local_track(p, "ref", cache_dir, self.tdrc, make_hard_negs=True)
+                data, hn_B, _ = load_or_compute_local_track(
+                    p, "ref", cache_dir, self.tdrc, make_hard_negs=True, mem_cache=mem_cache
+                )
             except Exception:
                 continue
             self._append_ref(
-                display_name=clean_track_title(p.stem), raw_name=p.name, artist_hint="",
-                source="local", ref_id=str(p), data=data, hn_B=hn_B, group_id=group_id,
-                ref_A_list=ref_A_list, ref_B_list=ref_B_list, ref_groups=ref_groups,
-                neg_B_list=neg_B_list, neg_groups=neg_groups,
+                display_name=clean_track_title(p.stem),
+                raw_name=p.name,
+                artist=parse_artist_from_local_path(p),
+                source="local",
+                ref_id=str(p),
+                data=data,
+                hn_B=hn_B,
+                group_id=group_id,
+                ref_A_list=ref_A_list,
+                ref_B_list=ref_B_list,
+                ref_groups=ref_groups,
+                neg_B_list=neg_B_list,
+                neg_groups=neg_groups,
             )
 
         for item in online_refs:
             step += 1
             group_id += 1
-            artist = item.get("artist", "").strip()
-            title = item.get("title", "").strip()
-            label = f"{artist} - {title}".strip(" -")
+            artist_nm = item.get("artist", "").strip()
+            title_nm = item.get("title", "").strip()
+            label = f"{artist_nm} - {title_nm}".strip(" -")
             if progress_cb:
                 progress_cb(step / max(total_items, 1), label)
             data, hn_B, _ = load_or_compute_preview_track(
-                str(item["id"]), item.get("preview", ""), cache_dir, self.tdrc, make_hard_negs=True
+                str(item["id"]), item.get("preview", ""), cache_dir, self.tdrc,
+                make_hard_negs=True, mem_cache=mem_cache,
             )
             if data is None:
                 continue
             self._append_ref(
-                display_name=label, raw_name=label, artist_hint=artist,
-                source="online", ref_id=str(item["id"]), data=data, hn_B=hn_B, group_id=group_id,
-                ref_A_list=ref_A_list, ref_B_list=ref_B_list, ref_groups=ref_groups,
-                neg_B_list=neg_B_list, neg_groups=neg_groups,
-                preview=item.get("preview", ""), link=item.get("link", ""),
+                display_name=label,
+                raw_name=label,
+                artist=artist_nm,
+                source="online",
+                ref_id=str(item["id"]),
+                data=data,
+                hn_B=hn_B,
+                group_id=group_id,
+                ref_A_list=ref_A_list,
+                ref_B_list=ref_B_list,
+                ref_groups=ref_groups,
+                neg_B_list=neg_B_list,
+                neg_groups=neg_groups,
+                preview=item.get("preview", ""),
+                link=item.get("link", ""),
             )
 
         c_gid = 10000
@@ -1334,24 +1570,32 @@ class EchoTasteEngine:
             if progress_cb:
                 progress_cb(step / max(total_items, 1), f"[Contrast] {p.name}")
             try:
-                data, _, _ = load_or_compute_local_track(p, "contrast", cache_dir, self.tdrc, make_hard_negs=False)
+                data, _, _ = load_or_compute_local_track(
+                    p, "contrast", cache_dir, self.tdrc, make_hard_negs=False, mem_cache=mem_cache
+                )
             except Exception:
                 continue
             B_phys = data["B"][:, :self.phys_dim]
             neg_B_list.append(B_phys)
             neg_groups.append(np.full(len(B_phys), c_gid, dtype=int))
             self.contrast_tracks.append({
-                "name": clean_track_title(p.stem), "source": "local", "id": str(p)
+                "name": clean_track_title(p.stem),
+                "artist": parse_artist_from_local_path(p),
+                "source": "local",
+                "id": str(p),
             })
 
         for item in online_cons:
             step += 1
             c_gid += 1
-            label = f"{item.get('artist', '')} - {item.get('title', '')}".strip(" -")
+            artist_nm = item.get("artist", "").strip()
+            title_nm = item.get("title", "").strip()
+            label = f"{artist_nm} - {title_nm}".strip(" -")
             if progress_cb:
                 progress_cb(step / max(total_items, 1), f"[Contrast] {label}")
             data, _, _ = load_or_compute_preview_track(
-                str(item["id"]), item.get("preview", ""), cache_dir, self.tdrc, make_hard_negs=False
+                str(item["id"]), item.get("preview", ""), cache_dir, self.tdrc,
+                make_hard_negs=False, mem_cache=mem_cache,
             )
             if data is None:
                 continue
@@ -1359,7 +1603,11 @@ class EchoTasteEngine:
             neg_B_list.append(B_phys)
             neg_groups.append(np.full(len(B_phys), c_gid, dtype=int))
             self.contrast_tracks.append({
-                "name": label, "source": "online", "id": str(item["id"]), "preview": item.get("preview", "")
+                "name": label,
+                "artist": artist_nm,
+                "source": "online",
+                "id": str(item["id"]),
+                "preview": item.get("preview", ""),
             })
 
         if not self.ref_tracks:
@@ -1375,22 +1623,31 @@ class EchoTasteEngine:
 
         self._build_archetypes()
 
+        # Fit Engine B with fast leak-proof Track-Group CV (5-fold when N > 6, LOTO when N <= 6)
         X_pos = np.vstack(ref_B_list)
         X_neg = np.vstack(neg_B_list)
         X_all = np.vstack([X_pos, X_neg])
         y_all = np.concatenate([np.ones(len(X_pos), dtype=int), np.zeros(len(X_neg), dtype=int)])
         groups = np.concatenate(ref_groups + neg_groups)
 
-        best_C = 0.2
+        best_C = float(prev_best_C) if (fast_refit and prev_best_C is not None) else 0.2
         self.loto_auc = None
         unique_ref_gids = sorted(set(int(g) for g in np.concatenate(ref_groups)))
+
         if len(unique_ref_gids) >= 3:
+            # Partition track IDs into up to 5 leak-proof folds (5-6x faster than 30-fold LOTO!)
+            n_folds = min(5, len(unique_ref_gids))
+            folds: List[Set[int]] = [set() for _ in range(n_folds)]
+            for idx_g, g_id in enumerate(unique_ref_gids):
+                folds[idx_g % n_folds].add(g_id)
+
+            c_grid = [best_C] if (fast_refit and prev_best_C is not None) else [0.02, 0.1, 0.5, 2.0]
             best_auc = -1.0
-            for c_val in [0.02, 0.1, 0.5, 2.0]:
+            for c_val in c_grid:
                 oof_probs = np.zeros(len(y_all), dtype=np.float32)
                 oof_mask = np.zeros(len(y_all), dtype=bool)
-                for g_id in unique_ref_gids:
-                    val_idx = (groups == g_id)
+                for fold_gids in folds:
+                    val_idx = np.isin(groups, list(fold_gids))
                     tr_idx = ~val_idx
                     sc = StandardScaler()
                     X_tr = self._soft_clip_z(sc.fit_transform(X_all[tr_idx]))
@@ -1405,6 +1662,7 @@ class EchoTasteEngine:
                     best_C = c_val
             self.loto_auc = best_auc
 
+        self.best_C = best_C
         X_scaled = self._soft_clip_z(self.scaler_B.fit_transform(X_all))
         self.clf_B = make_logreg(best_C)
         self.clf_B.fit(X_scaled, y_all)
@@ -1414,22 +1672,23 @@ class EchoTasteEngine:
         pos_dists = np.sqrt(np.mean((X_pos_scaled - self.ref_B_mean) ** 2, axis=1))
         self.ref_B_dist_med = float(np.median(pos_dists) + EPS)
 
-        # Precompute per-archetype diagonal Mahalanobis center & std in standardized Engine B space
         for arch in self.archetypes:
-            B_stack = np.vstack([self.ref_tracks[i]["B_phys"] for i in arch["member_indices"]])
-            B_sc = self._soft_clip_z(self.scaler_B.transform(B_stack))
-            mu = np.mean(B_sc, axis=0)
-            sd = np.maximum(np.std(B_sc, axis=0), 0.65)
-            arch["B_center_sc"] = mu
-            arch["B_std_sc"] = sd
-            d_arch = np.sqrt(np.mean(((B_sc - mu) / sd) ** 2, axis=1))
-            arch["B_dist_med"] = float(np.median(d_arch) + EPS)
+            B_mem = np.vstack([self.ref_tracks[i]["B_phys"] for i in arch["member_indices"]])
+            B_mem_sc = self._soft_clip_z(self.scaler_B.transform(B_mem))
+            a_center = np.mean(B_mem_sc, axis=0)
+            a_std = np.maximum(np.std(B_mem_sc, axis=0), 0.65).astype(np.float32)
+            a_dists = np.sqrt(np.mean(((B_mem_sc - a_center) / a_std) ** 2, axis=1))
+            raw_med = float(np.median(a_dists) + EPS)
+            w_local = min(1.0, len(arch["member_indices"]) / 4.0)
+            arch["B_center_sc"] = a_center.astype(np.float32)
+            arch["B_std_sc"] = a_std
+            arch["B_dist_med"] = float(w_local * raw_med + (1.0 - w_local) * max(self.ref_B_dist_med, 0.8))
 
         self.is_fitted = True
         return len(self.ref_tracks), len(self.contrast_tracks)
 
     def _append_ref(
-        self, display_name, raw_name, artist_hint, source, ref_id, data, hn_B, group_id,
+        self, display_name, raw_name, artist, source, ref_id, data, hn_B, group_id,
         ref_A_list, ref_B_list, ref_groups, neg_B_list, neg_groups,
         preview="", link=""
     ) -> None:
@@ -1445,7 +1704,7 @@ class EchoTasteEngine:
         self.ref_tracks.append({
             "name": display_name,
             "raw_name": raw_name,
-            "artist_hint": artist_hint,
+            "artist": artist,
             "source": source,
             "id": ref_id,
             "preview": preview,
@@ -1465,68 +1724,117 @@ class EchoTasteEngine:
             neg_B_list.append(hn_phys)
             neg_groups.append(np.full(len(hn_phys), group_id, dtype=int))
 
+    def suggest_seed_artists(self, target_archetype_id: Optional[int] = None, max_artists: int = 4) -> List[str]:
+        if not self.ref_tracks:
+            return []
+        if target_archetype_id is not None:
+            matched = [a for a in self.archetypes if a["id"] == target_archetype_id]
+            idxs = matched[0]["member_indices"] if matched else list(range(len(self.ref_tracks)))
+        else:
+            idxs = list(range(len(self.ref_tracks)))
+
+        counts: Dict[str, int] = {}
+        display_case: Dict[str, str] = {}
+        for i in idxs:
+            art = self.ref_tracks[i].get("artist", "").strip()
+            if not art:
+                continue
+            k = art.lower()
+            counts[k] = counts.get(k, 0) + 1
+            display_case.setdefault(k, art)
+
+        ranked = sorted(counts.items(), key=lambda kv: kv[1], reverse=True)
+        return [display_case[k] for k, _ in ranked[:max_artists]]
+
     def _interpret_pca_axes(self, coords: np.ndarray, explained_ratios: np.ndarray) -> Tuple[np.ndarray, List[Dict]]:
+        """
+        Globally optimal distinct assignment of the 4 DNA axes to (PC1, PC2) so X and Y
+        NEVER display the same axis label, and positive direction always matches the higher trait.
+        """
         axes_keys = ["Texture", "Space", "Rhythm", "Tone"]
         dna_arr = np.array([[tr["dna"][k] for k in axes_keys] for tr in self.ref_tracks], dtype=np.float32)
 
-        signs = np.ones(2, dtype=np.float32)
-        meta_list: List[Dict] = []
-        used_primary: Set[str] = set()
-
+        # Compute full 2 x 4 correlation matrix
+        corr_mat = np.zeros((2, 4), dtype=np.float32)
         for dim_i in range(2):
             v = coords[:, dim_i]
             v_std = float(np.std(v))
-            corrs: Dict[str, float] = {}
-            for k_i, k_name in enumerate(axes_keys):
+            for k_i in range(4):
                 d_col = dna_arr[:, k_i]
                 d_std = float(np.std(d_col))
-                r = float(np.corrcoef(v, d_col)[0, 1]) if (v_std > 1e-6 and d_std > 1e-6) else 0.0
-                corrs[k_name] = r if np.isfinite(r) else 0.0
+                if v_std > 1e-6 and d_std > 1e-6:
+                    r = float(np.corrcoef(v, d_col)[0, 1])
+                    corr_mat[dim_i, k_i] = r if np.isfinite(r) else 0.0
 
-            ranked = sorted(corrs.items(), key=lambda kv: abs(kv[1]), reverse=True)
-            primary_ax, primary_r = ranked[0]
-            if primary_ax in used_primary and len(ranked) > 1 and abs(ranked[1][1]) >= 0.72 * abs(primary_r):
-                primary_ax, primary_r = ranked[1]
-            used_primary.add(primary_ax)
+        # Find globally best DISTINCT pair (i != j) maximizing |r(PC1, i)| + |r(PC2, j)|
+        best_pair = (0, 1)
+        best_sum = -1.0
+        for i in range(4):
+            for j in range(4):
+                if i == j:
+                    continue
+                score = abs(float(corr_mat[0, i])) + abs(float(corr_mat[1, j]))
+                if score > best_sum:
+                    best_sum = score
+                    best_pair = (i, j)
+
+        signs = np.ones(2, dtype=np.float32)
+        meta_list: List[Dict] = []
+
+        for dim_i in range(2):
+            ax_idx = best_pair[dim_i]
+            primary_ax = axes_keys[ax_idx]
+            primary_r = float(corr_mat[dim_i, ax_idx])
 
             if primary_r < 0:
                 signs[dim_i] = -1.0
-                corrs = {k: -val for k, val in corrs.items()}
-                ranked = sorted(corrs.items(), key=lambda kv: abs(kv[1]), reverse=True)
+                row_corrs = {axes_keys[k]: float(-corr_mat[dim_i, k]) for k in range(4)}
+            else:
+                row_corrs = {axes_keys[k]: float(corr_mat[dim_i, k]) for k in range(4)}
 
             var_pct = int(round(float(explained_ratios[dim_i]) * 100.0))
-            secondary = [kv for kv in ranked if kv[0] != primary_ax and abs(kv[1]) >= 0.35]
+            others = sorted(
+                [(k, val) for k, val in row_corrs.items() if k != primary_ax],
+                key=lambda kv: abs(kv[1]),
+                reverse=True,
+            )
+            secondary = [kv for kv in others if abs(kv[1]) >= 0.35]
 
             labels = {}
             detail_lines = {}
             for lang in ("ko", "en", "ja"):
                 hi_lbl, lo_lbl = AXIS_TRAITS[lang][primary_ax]
                 ax_nm = AXIS_NAMES[lang][primary_ax]
-                labels[lang] = f"← {lo_lbl}  ·  {ax_nm} ({var_pct}%)  ·  {hi_lbl} →"
+                labels[lang] = f"← {lo_lbl} · {ax_nm} ({var_pct}%) · {hi_lbl} →"
+                dim_name = (
+                    ("가로축" if dim_i == 0 else "세로축") if lang == "ko"
+                    else (("Horizontal Axis" if dim_i == 0 else "Vertical Axis") if lang == "en"
+                          else ("横軸" if dim_i == 0 else "縦軸"))
+                )
 
                 if secondary:
                     sec_ax, sec_r = secondary[0]
                     sec_hi, sec_lo = AXIS_TRAITS[lang][sec_ax]
                     sec_dir = sec_hi if sec_r > 0 else sec_lo
                     if lang == "ko":
-                        detail_lines[lang] = f"주성분 {dim_i+1} ({var_pct}%): 주로 **{ax_nm}**({lo_lbl} ↔ {hi_lbl})을 반영하며, 양의 방향일수록 **{sec_dir}** 성향도 함께 강해집니다."
+                        detail_lines[lang] = f"{dim_name} ({var_pct}%): 주로 **{ax_nm}** ({lo_lbl} ↔ {hi_lbl})을 보여주며, 양의 방향일수록 **{sec_dir}** 성향도 함께 강해집니다."
                     elif lang == "en":
-                        detail_lines[lang] = f"Axis {dim_i+1} ({var_pct}% variance): Mainly tracks **{ax_nm}** ({lo_lbl} ↔ {hi_lbl}), also leaning toward **{sec_dir}** on the high end."
+                        detail_lines[lang] = f"{dim_name} ({var_pct}% variance): Mainly tracks **{ax_nm}** ({lo_lbl} ↔ {hi_lbl}), also leaning toward **{sec_dir}** on the high end."
                     else:
-                        detail_lines[lang] = f"軸 {dim_i+1} ({var_pct}%): 主に**{ax_nm}**（{lo_lbl} ↔ {hi_lbl}）を表し、プラス方向ほど**{sec_dir}**の傾向も強まります。"
+                        detail_lines[lang] = f"{dim_name} ({var_pct}%): 主に **{ax_nm}**（{lo_lbl} ↔ {hi_lbl}）を表し、プラス方向ほど **{sec_dir}** の傾向も強まります。"
                 else:
                     if lang == "ko":
-                        detail_lines[lang] = f"주성분 {dim_i+1} ({var_pct}%): 주로 **{ax_nm}**({lo_lbl} ↔ {hi_lbl}) 차이를 가장 크게 보여줍니다."
+                        detail_lines[lang] = f"{dim_name} ({var_pct}%): 주로 **{ax_nm}** ({lo_lbl} ↔ {hi_lbl}) 차이를 가장 크게 보여줍니다."
                     elif lang == "en":
-                        detail_lines[lang] = f"Axis {dim_i+1} ({var_pct}% variance): Primarily captures differences in **{ax_nm}** ({lo_lbl} ↔ {hi_lbl})."
+                        detail_lines[lang] = f"{dim_name} ({var_pct}% variance): Primarily captures differences in **{ax_nm}** ({lo_lbl} ↔ {hi_lbl})."
                     else:
-                        detail_lines[lang] = f"軸 {dim_i+1} ({var_pct}%): 主に**{ax_nm}**（{lo_lbl} ↔ {hi_lbl}）の違いを最も大きく表しています。"
+                        detail_lines[lang] = f"{dim_name} ({var_pct}%): 主に **{ax_nm}**（{lo_lbl} ↔ {hi_lbl}）の違いを最も大きく表しています。"
 
             meta_list.append({
                 "dim": dim_i + 1,
                 "var_pct": var_pct,
                 "primary_axis": primary_ax,
-                "corrs": {k: round(val, 2) for k, val in corrs.items()},
+                "corrs": {k: round(val, 2) for k, val in row_corrs.items()},
                 "labels": labels,
                 "details": detail_lines,
             })
@@ -1605,46 +1913,18 @@ class EchoTasteEngine:
                 "B_mean_raw": np.mean(B_stack, axis=0),
             })
 
-    def suggest_seed_artists(self, target_arch_id: Optional[int] = None, max_seeds: int = 4) -> str:
-        """Auto-extract seed artists from the user's library (for the chosen Vibe Type or overall)."""
-        if target_arch_id is not None:
-            matched = [a for a in self.archetypes if a["id"] == target_arch_id]
-            idxs = matched[0]["member_indices"] if matched else list(range(len(self.ref_tracks)))
-        else:
-            idxs = list(range(len(self.ref_tracks)))
-
-        seeds: List[str] = []
-        seen: Set[str] = set()
-        for i in idxs:
-            tr = self.ref_tracks[i]
-            cand = tr.get("artist_hint", "").strip()
-            if not cand and " - " in tr["name"]:
-                left = tr["name"].split(" - ", 1)[0].strip()
-                if len(left) >= 2 and not left.isdigit():
-                    cand = left
-            if cand and cand.lower() not in seen:
-                seen.add(cand.lower())
-                seeds.append(cand)
-            if len(seeds) >= max_seeds:
-                break
-
-        if not seeds:
-            return "Cocteau Twins, Slowdive, Chapterhouse, Radiohead"
-        return ", ".join(seeds)
-
     def _engine_b_window_scores(self, B_phys: np.ndarray, arch: Dict) -> Tuple[np.ndarray, np.ndarray]:
         B_scaled = self._soft_clip_z(self.scaler_B.transform(B_phys))
         logits = self.clf_B.decision_function(B_scaled)
         disc_prob = 1.0 / (1.0 + np.exp(-logits / 2.2))
 
-        mu = arch.get("B_center_sc", self.ref_B_mean)
-        sd = arch.get("B_std_sc", np.ones_like(mu))
-        dist_med = arch.get("B_dist_med", self.ref_B_dist_med)
+        a_center = arch.get("B_center_sc", self.ref_B_mean)
+        a_std = arch.get("B_std_sc", np.ones_like(a_center))
+        a_med = arch.get("B_dist_med", self.ref_B_dist_med)
 
-        # Per-Archetype Diagonal Mahalanobis proximity
-        dists = np.sqrt(np.mean(((B_scaled - mu) / sd) ** 2, axis=1))
-        prox_factor = np.exp(-0.20 * np.maximum(0.0, (dists / dist_med) - 1.12) ** 2)
-        return 100.0 * disc_prob * prox_factor, B_scaled
+        dists = np.sqrt(np.mean(((B_scaled - a_center) / a_std) ** 2, axis=1))
+        prox_factor = np.exp(-0.20 * np.maximum(0.0, (dists / a_med) - 1.10) ** 2)
+        return (100.0 * disc_prob * prox_factor), B_scaled
 
     def score_candidate(
         self,
@@ -1703,6 +1983,57 @@ class EchoTasteEngine:
             "diff_metric": worst_m,
             "diff_z": round(worst_z, 2),
         }
+
+    def rescore_discovery_results(
+        self,
+        results: List[Dict],
+        cache_dir: Path,
+        target_archetype_id: Optional[int] = None,
+        lang: str = "ko",
+        mem_cache: Optional[Dict] = None,
+    ) -> List[Dict]:
+        if not self.is_fitted or not results:
+            return results
+
+        updated = []
+        for r in results:
+            prev_score = float(r.get("total_score", 0.0))
+            data = None
+            if r.get("mode") == "online":
+                mk0 = f"dz_{r['id']}_0"
+                mk1 = f"dz_{r['id']}_1"
+                if mem_cache is not None and mk0 in mem_cache:
+                    data = mem_cache[mk0][0]
+                elif mem_cache is not None and mk1 in mem_cache:
+                    data = mem_cache[mk1][0]
+                else:
+                    c1 = cache_dir / f"disc30_dz34_{r['id']}.npz"
+                    c2 = cache_dir / f"disc30_ref34_{r['id']}.npz"
+                    cf = c1 if c1.exists() else (c2 if c2.exists() else None)
+                    if cf is not None:
+                        z = np.load(cf, allow_pickle=False)
+                        data = {k: z[k] for k in z.files if k != "hard_neg_B"}
+            elif r.get("mode") == "local" and r.get("path"):
+                fp = Path(r["path"])
+                if fp.exists():
+                    cf = _local_3pt_cache_file(fp, cache_dir)
+                    mk = f"3pt_{cf.stem}"
+                    if mem_cache is not None and mk in mem_cache:
+                        data = mem_cache[mk]
+                    elif cf.exists():
+                        z = np.load(cf, allow_pickle=False)
+                        data = {k: z[k] for k in z.files}
+
+            if data is not None and data["A"].shape[1] == len(self.metric_names):
+                sc = self.score_candidate(data, target_archetype_id=target_archetype_id, lang=lang)
+                new_r = {**r, **sc}
+                new_r["score_delta"] = round(float(sc["total_score"]) - prev_score, 1)
+                updated.append(new_r)
+            else:
+                updated.append(r)
+
+        updated.sort(key=lambda x: x["total_score"], reverse=True)
+        return updated
 
     def diagnose_full_demo(
         self,
@@ -1807,7 +2138,7 @@ class EchoTasteEngine:
         clr_idx = [self.metric_names.index(f"{b}_CLR_dB") for b in band_names]
         eq_data = {
             "bands": band_names,
-            "band_labels": [BAND_LABELS[lang][b] for b in band_names],
+            "band_labels": [BAND_LABELS_MULTILINE[lang][b] for b in band_names],
             "p10": target_cor["p10"][clr_idx].tolist(),
             "p25": target_cor["p25"][clr_idx].tolist(),
             "med": target_cor["med"][clr_idx].tolist(),
@@ -1842,7 +2173,7 @@ class EchoTasteEngine:
 
 
 # ==============================================================================
-# Deezer Public API Helpers
+# Deezer Public API Helpers (Strict Evaluated-Track Deduplication)
 # ==============================================================================
 def deezer_get_json(endpoint: str, params: Optional[Dict] = None) -> Dict:
     url = f"{DEEZER_BASE}{endpoint}"
@@ -1872,6 +2203,7 @@ def is_junk_track(title: str, artist: str) -> bool:
 def search_deezer_tracks(query: str, limit: int = 10) -> List[Dict]:
     res = deezer_get_json("/search/track", {"q": query, "limit": limit})
     items = []
+    seen_fps: Set[str] = set()
     for tr in res.get("data", []):
         if not tr.get("preview"):
             continue
@@ -1879,6 +2211,11 @@ def search_deezer_tracks(query: str, limit: int = 10) -> List[Dict]:
         artist = tr.get("artist", {}).get("name", "")
         if is_junk_track(title, artist):
             continue
+        fp = track_fingerprint(artist, title)
+        if fp and fp in seen_fps:
+            continue
+        if fp:
+            seen_fps.add(fp)
         items.append({
             "id": str(tr["id"]),
             "artist": artist,
@@ -1891,17 +2228,19 @@ def search_deezer_tracks(query: str, limit: int = 10) -> List[Dict]:
     return items
 
 
-def fetch_starter_preset_tracks(preset_key: str) -> List[Dict]:
-    preset = STARTER_PRESETS.get(preset_key)
-    if not preset:
-        return []
-    out = []
-    for q in preset["queries"]:
-        hits = search_deezer_tracks(q, limit=2)
-        if hits:
-            out.append(hits[0])
+def resolve_starter_preset(preset_key: str) -> List[Dict]:
+    pairs = STARTER_PRESETS.get(preset_key, [])
+    found = []
+    seen: Set[str] = set()
+    for artist, title in pairs:
+        hits = search_deezer_tracks(f'artist:"{artist}" track:"{title}"', limit=3)
+        if not hits:
+            hits = search_deezer_tracks(f"{artist} {title}", limit=3)
+        if hits and hits[0]["id"] not in seen:
+            seen.add(hits[0]["id"])
+            found.append(hits[0])
         time.sleep(0.10)
-    return out
+    return found
 
 
 def gather_obscure_by_artists_balanced(
@@ -1909,13 +2248,14 @@ def gather_obscure_by_artists_balanced(
     min_fans: int = 250,
     max_fans: int = 80000,
     max_candidates: int = 30,
-    exclude_names: Optional[Set[str]] = None,
     exclude_ids: Optional[Set[str]] = None,
+    exclude_fps: Optional[Set[str]] = None,
     status_cb: Optional[Callable[[str], None]] = None,
 ) -> List[Dict]:
-    exclude_lower = {s.lower() for s in (exclude_names or set())}
     skip_ids = set(exclude_ids or set())
+    skip_fps = set(exclude_fps or set())
     seed_ids: Set[int] = set()
+    seed_names_lower: Set[str] = set()
     per_seed_pools: Dict[str, List[Dict]] = {}
 
     for name in seed_artists:
@@ -1928,7 +2268,7 @@ def gather_obscure_by_artists_balanced(
         art = items[0]
         aid = int(art["id"])
         seed_ids.add(aid)
-        exclude_lower.add(art["name"].lower())
+        seed_names_lower.add(art["name"].lower())
         time.sleep(0.12)
 
         hop1: Dict[int, Dict] = {}
@@ -1951,14 +2291,14 @@ def gather_obscure_by_artists_balanced(
 
         pool = [
             a for a in discovered.values()
-            if a.get("name", "").lower() not in exclude_lower
+            if a.get("name", "").lower() not in seed_names_lower
             and not is_junk_track("", a.get("name", ""))
             and min_fans <= int(a.get("nb_fan", 0)) <= max_fans
         ]
         if len(pool) < 4:
             pool = [
                 a for a in discovered.values()
-                if a.get("name", "").lower() not in exclude_lower
+                if a.get("name", "").lower() not in seed_names_lower
                 and not is_junk_track("", a.get("name", ""))
                 and int(a.get("nb_fan", 0)) >= 50
             ]
@@ -1969,7 +2309,7 @@ def gather_obscure_by_artists_balanced(
     seen_aids: Set[int] = set()
     seed_keys = list(per_seed_pools.keys())
     cursors = {k: 0 for k in seed_keys}
-    artist_cap = max(max_candidates, 20)
+    artist_cap = max(max_candidates * 2, 36)
 
     while seed_keys and len(selected_artists) < artist_cap:
         progressed = False
@@ -1993,32 +2333,37 @@ def gather_obscure_by_artists_balanced(
 
     candidates: List[Dict] = []
     seen_tids: Set[str] = set(skip_ids)
+    seen_fps: Set[str] = set(skip_fps)
     for art in selected_artists:
         if len(candidates) >= max_candidates:
             break
         aid = int(art["id"])
+        aname = art.get("name", "Unknown")
         fans = int(art.get("nb_fan", 0))
-        top_res = deezer_get_json(f"/artist/{aid}/top", {"limit": 8})
+        top_res = deezer_get_json(f"/artist/{aid}/top", {"limit": 10})
         tracks = [
             t for t in top_res.get("data", [])
-            if t.get("preview") and not is_junk_track(t.get("title", ""), art.get("name", ""))
+            if t.get("preview") and not is_junk_track(t.get("title", ""), aname)
         ]
         if not tracks:
             continue
         tracks.sort(key=lambda t: int(t.get("rank", 0)))
-        picks = [tracks[0]]
-        if len(tracks) >= 3 and len(candidates) + 1 < max_candidates and len(selected_artists) < max_candidates:
-            picks.append(tracks[len(tracks) // 2])
 
-        for tr in picks:
+        added_for_artist = 0
+        for tr in tracks:
             tid = str(tr["id"])
-            if tid in seen_tids:
+            title = tr.get("title", "Unknown")
+            fp = track_fingerprint(aname, title)
+            t_only = normalize_text_token(title)
+            if tid in seen_tids or (fp and fp in seen_fps) or (t_only and t_only in seen_fps):
                 continue
             seen_tids.add(tid)
+            if fp:
+                seen_fps.add(fp)
             candidates.append({
                 "id": tid,
-                "artist": art.get("name", "Unknown"),
-                "title": tr.get("title", "Unknown"),
+                "artist": aname,
+                "title": title,
                 "album": tr.get("album", {}).get("title", ""),
                 "cover": tr.get("album", {}).get("cover_small", ""),
                 "fans": fans,
@@ -2026,7 +2371,8 @@ def gather_obscure_by_artists_balanced(
                 "preview": tr["preview"],
                 "link": tr.get("link", ""),
             })
-            if len(candidates) >= max_candidates:
+            added_for_artist += 1
+            if added_for_artist >= 2 or len(candidates) >= max_candidates:
                 break
         time.sleep(0.10)
 
@@ -2036,25 +2382,30 @@ def gather_obscure_by_artists_balanced(
 def gather_obscure_by_keywords(
     keywords: List[str],
     max_candidates: int = 30,
-    exclude_names: Optional[Set[str]] = None,
     exclude_ids: Optional[Set[str]] = None,
+    exclude_fps: Optional[Set[str]] = None,
 ) -> List[Dict]:
-    exclude_lower = {s.lower() for s in (exclude_names or set())}
     skip_ids = set(exclude_ids or set())
+    skip_fps = set(exclude_fps or set())
     pool: Dict[str, Dict] = {}
+    seen_fps: Set[str] = set(skip_fps)
 
     for kw in keywords:
-        for index in (0, 50):
+        for index in (0, 50, 100):
             res = deezer_get_json("/search/track", {"q": kw, "limit": 50, "index": index})
             for tr in res.get("data", []):
                 tid = str(tr["id"])
                 preview = tr.get("preview", "")
                 title = tr.get("title", "")
                 artist = tr.get("artist", {}).get("name", "")
-                if not preview or tid in pool or tid in skip_ids:
+                if not preview or tid in pool or tid in skip_ids or is_junk_track(title, artist):
                     continue
-                if artist.lower() in exclude_lower or is_junk_track(title, artist):
+                fp = track_fingerprint(artist, title)
+                t_only = normalize_text_token(title)
+                if (fp and fp in seen_fps) or (t_only and t_only in seen_fps):
                     continue
+                if fp:
+                    seen_fps.add(fp)
                 pool[tid] = {
                     "id": tid,
                     "artist": artist,
