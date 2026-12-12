@@ -5,7 +5,7 @@
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Streamlit](https://img.shields.io/badge/Streamlit-1.32%2B-FF4B4B?logo=streamlit&logoColor=white)](https://streamlit.io/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Languages](https://img.shields.io/badge/UI-%ED%95%9C%EA%B5%AD%EC%96%B4%20%7C%20English%20%7C%20%E6%97%A5%E6%9C%AC%E8%AA%9E%20%7C%20%E4%B8%AD%E6%96%87-blueviolet)](#)
+[![Languages](https://img.shields.io/badge/UI-%ED%95%9C%EA%B5%AD%EC%96%B4%20%7C%20English%20%7C%20%E6%97%A5%E6%9C%AC%E8%AA%9E%20%7C%20%E4%B8%AD%E6%96%87%28%E7%AE%80%E4%BD%93%29-blueviolet)](#)
 
 **한국어** | [English](README_EN.md)
 
