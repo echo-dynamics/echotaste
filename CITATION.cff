@@ -4,16 +4,18 @@ type: software
 title: "EchoTaste: Asymmetric Multi-Timescale Physical Reservoir Computing & Psychoacoustic DSP for Personal Audio Taste and Demo Mix Feedback"
 authors:
   - alias: "echo-dynamics"
-version: "1.0.0"
+version: "4.2.0"
 date-released: 2026-12-12
-url: "https://github.com"
+url: "https://streamlit.app"
 repository-code: "https://github.com"
 license: "MIT"
 keywords:
   - "reservoir-computing"
-  - "physical-reservoir-computing"
   - "audio-signal-processing"
+  - "music-information-retrieval"
   - "music-discovery"
   - "psychoacoustics"
-  - "shoegaze"
-  - "mixing-feedback"
+  - "demo-mix-feedback"
+  - "audio-feature-extraction"
+  - "loudness-normalization"
+  - "streamlit"
