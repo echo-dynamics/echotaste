@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul
-title EchoTaste v4.2 Local Launcher
+title EchoTaste v4.3 Local Launcher
 cd /d "%~dp0"
 
 echo ============================================================
