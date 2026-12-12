@@ -5,7 +5,7 @@ title: "EchoTaste: Asymmetric Multi-Timescale Physical Reservoir Computing & Psy
 authors:
   - alias: "echo-dynamics"
 version: "4.2.0"
-date-released: 2026-12-12
+date-released: 2026-12-11
 url: "https://streamlit.app"
 repository-code: "https://github.com"
 license: "MIT"
