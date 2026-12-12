@@ -65,7 +65,7 @@ EchoTasteは、ジャンルタグや大衆の再生履歴（協調フィルタ�
 
 1. **リポジトリのクローンと依存パッケージの導入**
    ```bash
-   git clone https://github.com/<your-username>/echotaste.git
+   git clone https://github.com/echo-dynamics/echotaste.git
    cd echotaste
    python -m pip install -r requirements.txt
    ```
