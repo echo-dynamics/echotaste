@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+message: "If you use this software, methodology, or any part of this repository in your research, audio workflow, or project, please cite it as below."
+type: software
+title: "EchoTaste: Asymmetric Multi-Timescale Physical Reservoir Computing & Psychoacoustic DSP for Personal Audio Taste and Demo Mix Feedback"
+authors:
+  - alias: "echo-dynamics"
+version: "1.0.0"
+date-released: 2026-12-12
+url: "https://github.com"
+repository-code: "https://github.com"
+license: "MIT"
+keywords:
+  - "reservoir-computing"
+  - "physical-reservoir-computing"
+  - "audio-signal-processing"
+  - "music-discovery"
+  - "psychoacoustics"
+  - "shoegaze"
+  - "mixing-feedback"
