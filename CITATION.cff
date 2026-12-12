@@ -6,8 +6,8 @@ authors:
   - alias: "echo-dynamics"
 version: "4.2.0"
 date-released: 2026-12-11
-url: "https://streamlit.app"
-repository-code: "https://github.com"
+url: "https://echotaste.streamlit.app"
+repository-code: "https://github.com/echo-dynamics/echotaste"
 license: "MIT"
 keywords:
   - "reservoir-computing"
@@ -19,3 +19,4 @@ keywords:
   - "audio-feature-extraction"
   - "loudness-normalization"
   - "streamlit"
+ 
