@@ -66,7 +66,7 @@ Your unreleased demos and personal audio files are handled with strict privacy:
 
 1. **Clone & install dependencies**
    ```bash
-   git clone https://github.com/echo-dynamics/echotaste.git
+   git clone https://github.com/<your-username>/echotaste.git
    cd echotaste
    python -m pip install -r requirements.txt
    ```
@@ -82,6 +82,12 @@ Your unreleased demos and personal audio files are handled with strict privacy:
    * `references/` — Your favorite reference tracks (FLAC, WAV, MP3, M4A, OGG)
    * `contrast/` — Tracks that don't quite click for you
    * `demo/` — Your own demo tracks to diagnose in Tab 3
+
+---
+
+## 🛠️ Development Note
+
+Built through human-led concept design, sonic direction, and real-audio validation, with iterative AI-assisted coding and refactoring.
 
 ---
 

@@ -65,7 +65,7 @@ EchoTasteは、ジャンルタグや大衆の再生履歴（協調フィルタ�
 
 1. **リポジトリのクローンと依存パッケージの導入**
    ```bash
-   git clone https://github.com/echo-dynamics/echotaste.git
+   git clone https://github.com/<your-username>/echotaste.git
    cd echotaste
    python -m pip install -r requirements.txt
    ```
@@ -81,6 +81,12 @@ EchoTasteは、ジャンルタグや大衆の再生履歴（協調フィルタ�
    * `references/` — お気に入り基準音源（FLAC, WAV, MP3, M4A, OGG）
    * `contrast/` — 好みと少し違う比較用音源
    * `demo/` — タブ3で診断したい自作曲デモ
+
+---
+
+## 🛠️ 開発ノート
+
+アイデア企画・音響解析の方向性設計・実音源での検証を自身で行い、コード実装とリファクタリングはAIアシスタントと協働して制作しました。
 
 ---
 

@@ -65,7 +65,7 @@ EchoTaste 不依赖流派标签或大众播放记录（协同过滤），仅通�
 
 1. **克隆仓库并安装依赖**
    ```bash
-   git clone https://github.com/echo-dynamics/echotaste.git
+   git clone https://github.com/<your-username>/echotaste.git
    cd echotaste
    python -m pip install -r requirements.txt
    ```
@@ -81,6 +81,12 @@ EchoTaste 不依赖流派标签或大众播放记录（协同过滤），仅通�
    * `references/` — 你喜欢的基准参考曲目（FLAC, WAV, MP3, M4A, OGG）
    * `contrast/` — 听感接近但不太合胃口的对比曲目
    * `demo/` — 在标签 3 中进行精细诊断的原创 Demo
+
+---
+
+## 🛠️ 开发说明
+
+本项目由作者主导创意构思、声学分析方向设计与实曲验证，代码实现与重构过程借助 AI 助手协作完成。
 
 ---
 

@@ -66,7 +66,7 @@ EchoTaste는 장르 태그나 대중 재생 로그(협업 필터링)에 의존�
 
 1. **저장소 클론 및 의존성 설치**
    ```bash
-   git clone https://github.com/echo-dynamics/echotaste.git
+   git clone https://github.com/<your-username>/echotaste.git
    cd echotaste
    python -m pip install -r requirements.txt
    ```
@@ -82,6 +82,12 @@ EchoTaste는 장르 태그나 대중 재생 로그(협업 필터링)에 의존�
    * `references/` — 좋아하는 기준 음원 (FLAC, WAV, MP3, M4A, OGG)
    * `contrast/` — 취향과 미묘하게 다른 비교군 음원
    * `demo/` — 3번 탭에서 진단할 자작곡 데모 음원
+
+---
+
+## 🛠️ 개발 노트
+
+아이디어 기획, 음향 분석 방향 설계 및 실음원 검증을 직접 진행하고, 코드 구현과 리팩토링은 AI 어시스턴트와 협업하여 제작했습니다.
 
 ---
 
