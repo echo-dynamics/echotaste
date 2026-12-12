@@ -1813,10 +1813,11 @@ def main() -> None:
 
             res = st.session_state.get("coach_result")
             audio_bytes = st.session_state.get("coach_audio_bytes")
-if res is not None:
+            if res is not None:
                 st.divider()
                 best_a = res["best_arch"]
                 st.markdown(f"### 🎵 {res['title']}  &nbsp; `{t('matched_as', lang)}: Type {best_a['id']} ({_pick_lang(best_a['names'], lang)})`")
+                
                 m1, m2, m3, m4 = st.columns(4)
                 m1.metric(t("overall_match", lang), f"{res['overall_score']:.1f} / 100", help=t("help_overall", lang))
                 m2.metric(t("balance_score", lang), f"{res['score_A']:.1f} / 100", help=t("help_balance", lang))
