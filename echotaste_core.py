@@ -1,5 +1,5 @@
 """
-EchoTaste v4.2 — Core Audio Physics, Deep Coach, Parallel Prefetch & Free Multi-Source (Deezer + iTunes + ListenBrainz) Engine (KO / EN / JA / ZH)
+EchoTaste v4.3 — Core Audio Physics, Robust Tempo/Pulse Estimator, Deep Coach & Free Multi-Source Engine (KO / EN / JA / ZH)
 - Cache-compatible with v3.4 (v34_final / disc30_3pt_v34)
 - Improvements in v3.5:
   1) Globally optimal distinct PCA axis pairing (X and Y axes NEVER duplicate the same DNA trait)
@@ -64,8 +64,8 @@ MUSICBRAINZ_BASE = "https://musicbrainz.org/ws/2"
 LISTENBRAINZ_API_BASE = "https://api.listenbrainz.org/1"
 LISTENBRAINZ_LABS_BASE = "https://labs.api.listenbrainz.org"
 LASTFM_BASE = "https://ws.audioscrobbler.com/2.0/"
-CORE_VERSION = "4.2"
-USER_AGENT = "EchoTaste/4.2 (https://github.com/echotaste)"
+CORE_VERSION = "4.3"
+USER_AGENT = "EchoTaste/4.3 (https://github.com/echotaste)"
 
 BANDS = [
     ("Sub", 20, 80),
@@ -1212,21 +1212,92 @@ def _ac_log_envelope(power_series: np.ndarray) -> np.ndarray:
 
 
 def estimate_pulse_clarity_and_beat(onset_env: np.ndarray, dt: float) -> Tuple[float, float]:
-    if len(onset_env) < int(2.5 / dt):
-        return 0.0, 0.5
-    o = onset_env - np.mean(onset_env)
-    n_fft_ac = 1 << int(np.ceil(np.log2(2 * len(o))))
-    F = np.fft.rfft(o, n=n_fft_ac)
-    ac = np.fft.irfft(F * np.conj(F), n=n_fft_ac)[:len(o)]
-    ac = ac / (ac[0] + EPS)
+    """
+    Robust tempo & pulse clarity estimator (50-175 BPM):
+    - High-pass baseline removal (~1.5s) prevents slow ambient swells from creating a false lag=0 tail.
+    - Unbiased autocorrelation (divided by N - lag) eliminates short-lag / fast-BPM bias.
+    - Genuine local peak detection (scipy.signal.find_peaks) returns pulse_clarity=0 on beatless tracks.
+    - Perceptual log-normal tempo prior (110 BPM) + octave disambiguation avoids 2x double-time traps
+      on slow songs with 8th-note hi-hats or arpeggios, while preserving genuine fast tracks.
+    - Parabolic sub-frame interpolation for accurate BPM precision.
+    """
+    n = len(onset_env)
+    if n < int(3.0 / dt):
+        return 0.0, 0.6
 
-    lag_min = max(1, int(0.333 / dt))
-    lag_max = min(len(ac) - 1, int(1.000 / dt))
-    if lag_max <= lag_min:
-        return 0.0, 0.5
-    sub = ac[lag_min:lag_max]
-    best_idx = int(np.argmax(sub))
-    return float(np.clip(sub[best_idx], 0.0, 1.0)), float((lag_min + best_idx) * dt)
+    o = np.asarray(onset_env, dtype=np.float64)
+    win_hp = max(5, int(round(1.5 / dt)) | 1)
+    if n > win_hp:
+        kernel = np.ones(win_hp, dtype=np.float64) / win_hp
+        o = o - np.convolve(o, kernel, mode="same")
+    else:
+        o = o - np.mean(o)
+
+    o_std = float(np.std(o))
+    if o_std < 1e-8:
+        return 0.0, 0.6
+    o = o / o_std
+
+    n_fft_ac = 1 << int(np.ceil(np.log2(2 * n)))
+    F = np.fft.rfft(o, n=n_fft_ac)
+    ac_raw = np.fft.irfft(F * np.conj(F), n=n_fft_ac)[:n]
+
+    max_lag_all = min(n // 2, int(round(2.6 / dt)))
+    if max_lag_all < int(round(0.4 / dt)):
+        return 0.0, 0.6
+
+    denom = np.arange(n, n - max_lag_all, -1, dtype=np.float64)
+    ac = ac_raw[:max_lag_all] / (denom + EPS)
+    ac = ac / (ac[0] + EPS)
+    ac_sm = np.convolve(ac, np.array([0.25, 0.5, 0.25]), mode="same")
+
+    # Search range: 50 BPM (1.200s) to 175 BPM (0.343s)
+    lag_min = max(2, int(round(60.0 / 175.0 / dt)))
+    lag_max = min(max_lag_all - 2, int(round(60.0 / 50.0 / dt)))
+    if lag_max <= lag_min + 2:
+        return 0.0, 0.6
+
+    sub = ac_sm[lag_min:lag_max + 1]
+    peaks_rel, _ = signal.find_peaks(
+        sub, height=0.05, prominence=0.03, distance=max(2, int(round(0.06 / dt)))
+    )
+    if len(peaks_rel) == 0:
+        return 0.0, 0.6
+
+    best_score = -1e9
+    best_lag = lag_min + int(peaks_rel[0])
+    for pr in peaks_rel:
+        lag = lag_min + int(pr)
+        val = float(ac_sm[lag])
+        bpm_c = 60.0 / (lag * dt)
+        prior = float(np.exp(-0.5 * (np.log2(bpm_c / 110.0) / 0.65) ** 2))
+        score = val * (0.80 + 0.20 * prior)
+        if score > best_score:
+            best_score = score
+            best_lag = lag
+
+    chosen_bpm = 60.0 / (best_lag * dt)
+    if chosen_bpm > 125.0:
+        half_lag = 2 * best_lag
+        if half_lag <= lag_max:
+            win_lo = max(lag_min, half_lag - 3)
+            win_hi = min(lag_max + 1, half_lag + 4)
+            loc_idx = win_lo + int(np.argmax(ac_sm[win_lo:win_hi]))
+            ratio_thresh = 0.92 if chosen_bpm >= 158.0 else 1.01
+            if ac_sm[loc_idx] >= ratio_thresh * ac_sm[best_lag] and ac_sm[loc_idx] >= 0.08:
+                best_lag = loc_idx
+
+    if 1 <= best_lag < max_lag_all - 1:
+        y_m, y_0, y_p = ac_sm[best_lag - 1], ac_sm[best_lag], ac_sm[best_lag + 1]
+        denom_p = y_m - 2.0 * y_0 + y_p
+        delta = 0.5 * (y_m - y_p) / denom_p if abs(denom_p) > 1e-12 else 0.0
+        delta = float(np.clip(delta, -0.5, 0.5))
+    else:
+        delta = 0.0
+
+    t_beat = float((best_lag + delta) * dt)
+    pulse_clarity = float(np.clip(ac_sm[best_lag], 0.0, 1.0))
+    return pulse_clarity, t_beat
 
 
 def pool_reservoir_window(state_slice: np.ndarray) -> np.ndarray:
@@ -1294,8 +1365,16 @@ def analyze_track_windowed(
     entropy_frames = (-np.sum(p_dist * np.log(p_dist), axis=0) / np.log(max(2, P_sub.shape[0]))).astype(np.float32)
 
     perc_onset = np.mean(np.maximum(0.0, np.diff(np.log1p(10.0 * S_perc / (np.mean(S_perc) + EPS)), axis=1)), axis=0)
+    flux_tail = flux_frames[1:] if len(flux_frames) > 1 else flux_frames
+    n_on = min(len(perc_onset), len(flux_tail))
+    if n_on > 0:
+        p_glob = float(np.sum(P_perc) / (np.sum(P_harm) + np.sum(P_perc) + EPS))
+        w_perc = float(np.clip(p_glob / 0.20, 0.25, 0.75))
+        onset_blend = w_perc * perc_onset[:n_on] + (1.0 - w_perc) * flux_tail[:n_on]
+    else:
+        onset_blend = perc_onset
     dt = HOP_LENGTH / sr
-    pulse_clarity, t_beat = estimate_pulse_clarity_and_beat(perc_onset, dt)
+    pulse_clarity, t_beat = estimate_pulse_clarity_and_beat(onset_blend, dt)
 
     band_cache = []
     ts_harm_ac, ts_perc_ac = [], []
@@ -1859,7 +1938,7 @@ def export_profile_json(lib: Dict[str, List[Dict]], engine: Optional["EchoTasteE
         ]
 
     payload = {
-        "echotaste_profile_version": "4.2",
+        "echotaste_profile_version": "4.3",
         "exported_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "online_refs": _clean_online(lib.get("online_refs", [])),
         "online_contrast": _clean_online(lib.get("online_contrast", [])),
@@ -2756,6 +2835,7 @@ class EchoTasteEngine:
             "arch_breakdown": arch_breakdown,
             "dna": dna,
             "est_bpm": round(float(data["est_bpm"][0]), 1),
+            "pulse_clarity": round(pc, 2),
             "orig_lufs": orig_lufs,
             "diff_note": friendly_diff_note(worst_m, worst_z, lang),
             "diff_metric": worst_m,
@@ -4380,3 +4460,13 @@ def list_audio_files(folder: Path) -> List[Path]:
 def fmt_mmss(sec: float) -> str:
     m, s = divmod(max(0, int(round(sec))), 60)
     return f"{m}:{s:02d}"
+def format_bpm_label(est_bpm: float, pulse_clarity: Optional[float] = None, lang: str = "ko") -> str:
+    """Format tempo cleanly: mark beatless/ambient tracks as Free/Rubato instead of misleading numbers."""
+    lang = lang if lang in ("ko", "en", "ja", "zh") else "ko"
+    if pulse_clarity is not None and np.isfinite(float(pulse_clarity)):
+        pc = float(pulse_clarity)
+        if pc < 0.14:
+            return {"ko": "자유박 (Free)", "en": "Free / Rubato", "ja": "自由拍 (Free)", "zh": "自由拍 (Free)"}[lang]
+        if pc < 0.24:
+            return f"~{round(float(est_bpm))} BPM"
+    return f"{float(est_bpm):.1f} BPM"

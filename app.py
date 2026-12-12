@@ -1,5 +1,5 @@
 """
-EchoTaste v4.2 — Local & Cloud-Ready Web App (Streamlit)
+EchoTaste v4.3 — Local & Cloud-Ready Web App (Streamlit)
 Multilingual (한국어 / English / 日本語 / 中文) GUI:
   - Zero Streamlit deprecation warnings (uses width="stretch" & st.iframe with version-safe fallback)
   - Globally distinct PCA 2D Taste Map axes (X and Y never repeat the same trait)
@@ -53,6 +53,12 @@ for _d in (BASE_DIR / "references", BASE_DIR / "contrast", DEMO_DIR, CACHE_DIR, 
 # ==============================================================================
 def _pick_lang(d: Dict[str, str], lang: str) -> str:
     return d.get(lang, d.get("en", next(iter(d.values()), "")))
+
+
+def _fmt_bpm(est_bpm: float, pulse_clarity: Optional[float], lang: str) -> str:
+    if hasattr(core, "format_bpm_label"):
+        return core.format_bpm_label(est_bpm, pulse_clarity, lang)
+    return f"{float(est_bpm):.1f} BPM"
 
 
 def _fmt_fan_stop(val: Optional[int], lang: str = "ko") -> str:
@@ -1564,7 +1570,7 @@ def render_taste_map(engine: core.EchoTasteEngine, lang: str, overlay_demo: Opti
                 f"{t('axis_space', lang)}: {engine.ref_tracks[i]['dna']['Space']}<br>"
                 f"{t('axis_rhythm', lang)}: {engine.ref_tracks[i]['dna']['Rhythm']} | "
                 f"{t('axis_tone', lang)}: {engine.ref_tracks[i]['dna']['Tone']}<br>"
-                f"BPM: {engine.ref_tracks[i]['est_bpm']:.1f}"
+                f"Tempo: {_fmt_bpm(engine.ref_tracks[i]['est_bpm'], engine.ref_tracks[i].get('pulse_clarity'), lang)}"
                 for i in idxs
             ]
             trace_kw: Dict[str, Any] = dict(
@@ -1751,8 +1757,8 @@ def main() -> None:
         st.caption(t("page_sub", lang))
         if IS_CLOUD:
             st.caption(t("cloud_badge", lang))
-        if getattr(core, "CORE_VERSION", "old") != "4.2":
-            st.warning("⚠️ `echotaste_core.py` is outdated. Please upload the matching v4.2 `echotaste_core.py` too.")
+        if getattr(core, "CORE_VERSION", "old") != "4.3":
+            st.warning("⚠️ `echotaste_core.py` is outdated. Please upload the matching v4.3 `echotaste_core.py` too.")
         st.divider()
 
         if st.button(t("refresh_btn", lang), **BTN_STRETCH):
@@ -2452,7 +2458,7 @@ def main() -> None:
                             col_info.markdown(
                                 f"**#{rank_i} &nbsp; {r['artist']} — {r['title']}**  "
                                 f"`{r['total_score']:.1f}%`{delta_badge} &nbsp; "
-                                f"*(Type {r['best_arch_id']} · {r['est_bpm']} BPM{fan_badge}{src_tag})*"
+                                f"*(Type {r['best_arch_id']} · {_fmt_bpm(r['est_bpm'], r.get('pulse_clarity'), lang)}{fan_badge}{src_tag})*"
                             )
                             dna = r["dna"]
                             col_info.caption(
@@ -2657,7 +2663,7 @@ def main() -> None:
                 m1.metric(t("overall_match", lang), f"{res['overall_score']:.1f} / 100", help=t("help_overall", lang))
                 m2.metric(t("balance_score", lang), f"{res['score_A']:.1f} / 100", help=t("help_balance", lang))
                 m3.metric(t("flow_score", lang), f"{res['score_B']:.1f} / 100", help=t("help_flow", lang))
-                m4.metric("BPM", f"{res['est_bpm']:.1f}")
+                m4.metric("Tempo", _fmt_bpm(res['est_bpm'], res.get('pulse_clarity'), lang))
 
                 # Stage 1: Mix vs. Arrangement Cross-Diagnosed Coaching Tips
                 st.subheader(f"💡 {t('tips_title', lang)}")
