@@ -1,5 +1,5 @@
 """
-EchoTaste v3.6 — Core Audio Physics & Reservoir Engine (KO / EN / JA / ZH)
+EchoTaste v3.7 — Core Audio Physics, Deep Mix/Arrangement Coach & Reservoir Engine (KO / EN / JA / ZH)
 - Cache-compatible with v3.4 (v34_final / disc30_3pt_v34)
 - Improvements in v3.5:
   1) Globally optimal distinct PCA axis pairing (X and Y axes NEVER duplicate the same DNA trait)
@@ -55,8 +55,8 @@ AUDIO_EXTS = {".flac", ".wav", ".mp3", ".m4a", ".ogg"}
 CACHE_VERSION = "v34_final"
 DISC_3PT_CACHE_VER = "disc30_3pt_v34"
 DEEZER_BASE = "https://api.deezer.com"
-CORE_VERSION = "3.6"
-USER_AGENT = "EchoTaste-App/3.6"
+CORE_VERSION = "3.7"
+USER_AGENT = "EchoTaste-App/3.7"
 
 BANDS = [
     ("Sub", 20, 80),
@@ -601,6 +601,324 @@ def translate_mixing_tip(dev: Dict, lang: str = "ko") -> Optional[str]:
         }[lang]
 
     return None
+
+
+# ==============================================================================
+# Stage 1 Deep Coach Helpers:
+#   - Mix vs. Arrangement Cross-Diagnosis (EQ Cut vs. Missing Layer)
+#   - Arrangement Energy Arc & Build-up Analysis
+#   - Low-End Phase / Mono Compatibility Guard
+# ==============================================================================
+COACH_BADGES = {
+    "ko": {"mix": "🎛️ 믹싱", "arrangement": "🎹 편곡·레이어", "phase": "⚠️ 위상·모노"},
+    "en": {"mix": "🎛️ Mixing", "arrangement": "🎹 Arrangement", "phase": "⚠️ Phase & Mono"},
+    "ja": {"mix": "🎛️ ミックス", "arrangement": "🎹 編曲・レイヤー", "phase": "⚠️ 位相・モノ"},
+    "zh": {"mix": "🎛️ 混音", "arrangement": "🎹 编曲与织体", "phase": "⚠️ 相位与单声道"},
+}
+
+
+def classify_and_format_tip(
+    dev: Dict, exc_map: Dict[str, float], lang: str = "ko"
+) -> Optional[Dict[str, str]]:
+    """
+    Cross-diagnose whether a spectral/dynamic deviation is primarily a Mixing (EQ/Comp) issue
+    or an Arrangement/Layering gap by cross-checking Spectral_Entropy, SideRatio, Percussive_Ratio,
+    and Harmonic_Change_Rate.
+    """
+    lang = lang if lang in ("ko", "en", "ja", "zh") else "ko"
+    m = dev["metric"]
+    z = float(dev["z_excess"])
+    if abs(z) < 0.35:
+        return None
+
+    hi = z > 0
+    band = m.split("_")[0]
+    ent_z = float(exc_map.get("Spectral_Entropy", 0.0))
+    perc_z = float(exc_map.get("Percussive_Ratio", 0.0))
+    hcdf_z = float(exc_map.get("Harmonic_Change_Rate", 0.0))
+    side_z = float(exc_map.get(f"{band}_SideRatio", 0.0))
+
+    # 1) Low-end phase / mono risk
+    if band in ("Sub", "Bass") and (
+        (m.endswith("_ICCC") and not hi) or (m.endswith("_SideRatio") and hi)
+    ):
+        txt = translate_mixing_tip(dev, lang)
+        if not txt:
+            return None
+        return {
+            "category": "phase",
+            "badge": COACH_BADGES[lang]["phase"],
+            "text": txt,
+            "metric": m,
+        }
+
+    # 2) Mix vs. Arrangement cross-check on band deficits
+    if m.endswith("_CLR_dB") and not hi:
+        # Sub / Bass deficit
+        if band in ("Sub", "Bass"):
+            if ent_z < -0.35 or perc_z < -0.35:
+                txt = {
+                    "ko": "저역(20–250Hz) 에너지와 레이어 밀도가 함께 비어 있어요. EQ 부스트만으로는 한계가 있으니 베이스 라인이나 킥 서브 레이어 자체를 보태 곡 바닥을 채워 보세요.",
+                    "en": "Low-end (20–250Hz) level and layer density are both sparse. Instead of heavy EQ boosting alone, add a dedicated sub-bass line or kick sub layer to anchor the track.",
+                    "ja": "低域(20–250Hz)の音量とレイヤー密度がどちらも薄めです。EQブーストだけに頼らず、ベースラインやキックのサブ層そのものを足して土台を固めてみてください。",
+                    "zh": "低频(20–250Hz)能量与层次密度同时偏空。单靠 EQ 硬提效果有限，建议直接补一层低音贝斯线或底鼓 Sub 层来托住底部。",
+                }[lang]
+                return {"category": "arrangement", "badge": COACH_BADGES[lang]["arrangement"], "text": txt, "metric": m}
+            txt = {
+                "ko": "악기 밀도는 충분하지만 저역(20–250Hz) 볼륨이 기준보다 빠져 있어요. 베이스·킥의 로우컷이 너무 높지 않은지 확인하고 60–150Hz를 2~3dB 살려 보세요.",
+                "en": "Layer density is already solid, so this looks like a mix balance issue. Check that your high-pass filters aren't cutting too high and lift 60–150Hz on kick/bass by 2–3 dB.",
+                "ja": "楽器の密度は十分なのでミックスバランスの影響が大きそうです。ベースやキックのローカットが高すぎないか確認し、60–150Hzを2〜3dB持ち上げてみてください。",
+                "zh": "编曲层次已经足够，更像是混音平衡问题。检查贝斯和底鼓的高通滤波是否切得太高，并在 60–150Hz 适度回补 2–3 dB。",
+            }[lang]
+            return {"category": "mix", "badge": COACH_BADGES[lang]["mix"], "text": txt, "metric": m}
+
+        # LowMid / Mid deficit
+        if band in ("LowMid", "Mid"):
+            if ent_z < -0.35 or side_z < -0.45:
+                txt = {
+                    "ko": "중저역~중역(250Hz–2.5kHz) 볼륨과 음색 밀도가 같이 얇아요. EQ보다 따뜻한 신스 패드·리듬 기타 코드·코러스 레이어를 한 겹 더 얹는 편곡 보강이 훨씬 효과적이에요.",
+                    "en": "Low-mid/midrange (250Hz–2.5kHz) is both quiet and spectrally sparse. Adding a warm synth pad, rhythm guitar chord layer, or doubled harmony will fill it out far better than EQ alone.",
+                    "ja": "中低域〜中音域(250Hz–2.5kHz)の音量と密度がともに薄めです。EQだけで補うより、温かいシンセパッドやリズムギターのコード層を1枚重ねる編曲が効果的です。",
+                    "zh": "中低频到中频(250Hz–2.5kHz)音量和频谱密度同时偏薄。相比直接拉 EQ，补一层温暖的合成器铺底、节奏吉他和弦或和声叠轨会饱满得多。",
+                }[lang]
+                return {"category": "arrangement", "badge": COACH_BADGES[lang]["arrangement"], "text": txt, "metric": m}
+            txt = {
+                "ko": "음색 레이어는 이미 충분히 채워져 있는데 중저역~중역(250Hz–2.5kHz)만 움푹 빠져 있어요. 과도한 EQ 컷이나 V자 믹싱을 조금 풀어 300Hz–1.5kHz 몸통을 1.5~2.5dB 되살려 보세요.",
+                "en": "Your arrangement already has dense layers, yet the 250Hz–2.5kHz body is scooped out. Ease back on aggressive EQ cuts and restore 1.5–2.5 dB around 300Hz–1.5kHz.",
+                "ja": "音色レイヤーは十分に入っていますが、250Hz–2.5kHz帯だけが凹んでいます。過度なEQカットを少し緩め、300Hz–1.5kHzの芯を1.5〜2.5dB戻してみてください。",
+                "zh": "编曲织体本身已经挺满，只是 250Hz–2.5kHz 被挖空了。建议放宽过度的 EQ 削减，在 300Hz–1.5kHz 回补 1.5–2.5 dB 恢复厚度。",
+            }[lang]
+            return {"category": "mix", "badge": COACH_BADGES[lang]["mix"], "text": txt, "metric": m}
+
+        # HighMid deficit
+        if band == "HighMid" and (ent_z < -0.35 or hcdf_z < -0.35):
+            txt = {
+                "ko": "고중역(2.5–6kHz) 중심 존재감과 화성 움직임이 함께 얌전해요. 보컬·리드 신스·아르페지오 같은 전면 포커스 레이어를 더하면 곡의 윤곽이 훨씬 선명해져요.",
+                "en": "High-mid (2.5–6kHz) presence and harmonic motion are both subdued. Adding a foreground focus layer (lead synth, vocal double, or upper arpeggio) will sharpen the song's focus.",
+                "ja": "中高域(2.5–6kHz)の存在感と和声の動きが控えめです。ボーカル・リードシンセ・高音アルペジオなど前面の主役レイヤーを足すと輪郭が際立ちます。",
+                "zh": "中高频(2.5–6kHz)存在感与和声动态都偏内敛。叠加一条主奏合成器、人声或高音琶音等前景层次，能让整首歌更有焦点。",
+            }[lang]
+            return {"category": "arrangement", "badge": COACH_BADGES[lang]["arrangement"], "text": txt, "metric": m}
+
+    # 3) Standard arrangement metrics vs mixing metrics
+    txt = translate_mixing_tip(dev, lang)
+    if not txt:
+        return None
+    cat = "arrangement" if m in ("Harmonic_Change_Rate", "Spectral_Entropy", "Percussive_Ratio") else "mix"
+    return {
+        "category": cat,
+        "badge": COACH_BADGES[lang][cat],
+        "text": txt,
+        "metric": m,
+    }
+
+
+def analyze_arrangement_arc(
+    A_demo: np.ndarray,
+    rms: np.ndarray,
+    active_mask: np.ndarray,
+    duration: float,
+    metric_names: List[str],
+    lang: str = "ko",
+) -> Dict:
+    """Evaluate song-wide arrangement progression (energy lift, early saturation, section contrast)."""
+    lang = lang if lang in ("ko", "en", "ja", "zh") else "ko"
+    act_rms = rms[active_mask]
+    act_A = A_demo[active_mask]
+    n_act = len(act_rms)
+
+    rms_db = 20.0 * np.log10(act_rms + EPS)
+    energy_contrast_db = float(np.percentile(rms_db, 90) - np.percentile(rms_db, 10)) if n_act >= 2 else 0.0
+
+    ent_std = 0.0
+    early_ent = late_ent = 0.0
+    if "Spectral_Entropy" in metric_names and n_act >= 2:
+        ei = metric_names.index("Spectral_Entropy")
+        act_ent = act_A[:, ei]
+        ent_std = float(np.std(act_ent))
+    else:
+        act_ent = np.zeros(n_act, dtype=np.float32)
+
+    peak_rms = float(np.max(act_rms) + EPS)
+    if n_act >= 6:
+        t1 = max(1, n_act // 3)
+        t2 = max(t1 + 1, (2 * n_act) // 3)
+        early_pct = round(100.0 * float(np.mean(act_rms[:t1])) / peak_rms, 1)
+        mid_pct = round(100.0 * float(np.mean(act_rms[t1:t2])) / peak_rms, 1)
+        late_pct = round(100.0 * float(np.mean(act_rms[t2:])) / peak_rms, 1)
+        early_ent = float(np.mean(act_ent[:t1]))
+        late_ent = float(np.mean(act_ent[t1:]))
+    else:
+        mean_pct = round(100.0 * float(np.mean(act_rms)) / peak_rms, 1) if n_act else 0.0
+        early_pct = mid_pct = late_pct = mean_pct
+
+    if duration < 40.0 or n_act < 6:
+        status = "short"
+        title = {
+            "ko": "짧은 클립 · 전개 분석 제한",
+            "en": "Short Clip · Limited Arc View",
+            "ja": "短いクリップ・展開分析は参考値",
+            "zh": "片段较短 · 仅作参考",
+        }[lang]
+        summary = {
+            "ko": f"곡 길이가 짧아 전체 편곡 기승전결 평가는 제한적입니다. (구간 에너지 낙차 {energy_contrast_db:.1f} dB)",
+            "en": f"Track is under 40s, so full-song arrangement arc evaluation is limited. (Energy contrast: {energy_contrast_db:.1f} dB)",
+            "ja": f"40秒未満のため曲全体の展開評価は参考値です。（区間エネルギー差 {energy_contrast_db:.1f} dB）",
+            "zh": f"音频短于 40 秒，暂无法完整评估全曲起承转合。（当前能量起伏 {energy_contrast_db:.1f} dB）",
+        }[lang]
+    elif energy_contrast_db < 3.5 and ent_std < 0.035:
+        status = "flat"
+        title = {
+            "ko": "전개 낙차가 평탄함 (빌드업 여지)",
+            "en": "Flat Energy Arc (Build-Up Opportunity)",
+            "ja": "展開の起伏が平坦（ビルドアップ余地あり）",
+            "zh": "能量起伏偏平（可加强副歌张力）",
+        }[lang]
+        summary = {
+            "ko": f"본편 에너지 낙차가 {energy_contrast_db:.1f} dB로 일정해 벌스→후렴에서 터지는 맛이 약할 수 있어요. 벌스에서 악기 1~2개를 덜어내거나 후렴 직전에 필터·리버브 오토메이션으로 낙차를 만들어 보세요.",
+            "en": f"Active energy contrast is only {energy_contrast_db:.1f} dB with steady layer density, so chorus lifts may feel muted. Try stripping 1–2 elements in the verse or adding a filter/reverb swell before the hook.",
+            "ja": f"本編のエネルギー差が {energy_contrast_db:.1f} dB と平坦で、Aメロ→サビの爆発力が控えめになりがちです。Aメロで楽器を1〜2本抜くか、サビ前にフィルター・リバーブで溜めを作ってみてください。",
+            "zh": f"正片能量起伏仅 {energy_contrast_db:.1f} dB 且织体变化很小，主歌到副歌的爆发对比可能偏弱。试试在主歌拿掉 1–2 件乐器，或在进副歌前加滤波/混响铺垫拉开落差。",
+        }[lang]
+    elif early_pct >= 92.0 and early_pct >= late_pct + 4.0 and early_ent >= late_ent - 0.005:
+        status = "front_loaded"
+        title = {
+            "ko": "초반 레이어 포화 (후반 빌드업 여유 부족)",
+            "en": "Front-Loaded Layers (Less Late Headroom)",
+            "ja": "序盤からレイヤー飽和（後半の伸び代少なめ）",
+            "zh": "前段织体偏满（后半段推进空间偏小）",
+        }[lang]
+        summary = {
+            "ko": f"초반부({early_pct:.0f}%)부터 이미 최대치에 가까운 에너지·레이어가 쏟아져 후반부({late_pct:.0f}%)에 힘이 빠질 수 있어요. 초반 패드나 하이햇을 한 단계 아껴두었다가 후반 클라이맥스에 열어 보세요.",
+            "en": f"The opening third ({early_pct:.0f}% energy) already hits near-peak density while the final third sits at {late_pct:.0f}%. Holding back a pad, cymbal, or guitar layer for the final chorus can create a stronger climax.",
+            "ja": f"序盤（{early_pct:.0f}%）から最大級の密度で鳴っており、後半（{late_pct:.0f}%）にかけて勢いが落ち着きがちです。序盤のパッドやハイハットを少し抑え、終盤のクライマックスで開くと劇的になります。",
+            "zh": f"前三分之一（能量 {early_pct:.0f}%）就已经接近满配，导致后段（{late_pct:.0f}%）略显乏力。可以把部分铺底、镲片或吉他叠轨留到最后一段副歌再打开。",
+        }[lang]
+    elif energy_contrast_db > 13.5:
+        status = "fragmented"
+        title = {
+            "ko": "구간 간 에너지 낙차가 매우 큼",
+            "en": "Wide Dynamic Drops Between Sections",
+            "ja": "セクション間の音量落差が非常に大きい",
+            "zh": "段落间能量落差极大",
+        }[lang]
+        summary = {
+            "ko": f"본편 에너지 낙차가 {energy_contrast_db:.1f} dB로 매우 큽니다. 의도한 포스트락식 극적 대비라면 좋지만, 전환이 뚝 끊긴다면 리버브 테일·앰비언트 패드로 연결부를 이어 보세요.",
+            "en": f"Active energy contrast is very wide ({energy_contrast_db:.1f} dB). Great if intentional post-rock contrast, otherwise bridge abrupt drops with reverb tails or sustained pads.",
+            "ja": f"本編のエネルギー差が {energy_contrast_db:.1f} dB と非常に大きめです。ポストロック的な劇的対比なら魅力ですが、繋がりが途切れる場合はリバーブ残響やパッドで橋渡ししてみてください。",
+            "zh": f"正片能量起伏高达 {energy_contrast_db:.1f} dB。如果是刻意设计的后摇式极致对比很棒；若衔接略显生硬，可用混响拖尾或持续铺底顺滑过渡。",
+        }[lang]
+    else:
+        status = "healthy"
+        title = {
+            "ko": "편곡 전개 · 에너지 아크 안정적",
+            "en": "Healthy Arrangement & Energy Arc",
+            "ja": "編曲展開・エネルギー推移が良好",
+            "zh": "编曲推进与能量曲线均衡",
+        }[lang]
+        summary = {
+            "ko": f"본편 에너지 낙차 {energy_contrast_db:.1f} dB (초반 {early_pct:.0f}% → 중반 {mid_pct:.0f}% → 후반 {late_pct:.0f}%)로 구간 대비와 빌드업 흐름이 자연스럽게 잡혀 있어요.",
+            "en": f"Solid {energy_contrast_db:.1f} dB dynamic contrast across sections (Early {early_pct:.0f}% → Mid {mid_pct:.0f}% → Late {late_pct:.0f}%) with natural build-up.",
+            "ja": f"本編エネルギー差 {energy_contrast_db:.1f} dB（序盤 {early_pct:.0f}% → 中盤 {mid_pct:.0f}% → 終盤 {late_pct:.0f}%）で、セクション間の抑揚が自然に作れています。",
+            "zh": f"正片能量起伏 {energy_contrast_db:.1f} dB（前段 {early_pct:.0f}% → 中段 {mid_pct:.0f}% → 后段 {late_pct:.0f}%），段落对比与递进非常自然。",
+        }[lang]
+
+    return {
+        "status": status,
+        "title": title,
+        "summary": summary,
+        "energy_contrast_db": round(energy_contrast_db, 1),
+        "early_pct": early_pct,
+        "mid_pct": mid_pct,
+        "late_pct": late_pct,
+        "ent_std": round(ent_std, 3),
+    }
+
+
+def analyze_low_end_phase(
+    A_demo: np.ndarray,
+    times: np.ndarray,
+    active_mask: np.ndarray,
+    metric_names: List[str],
+    lang: str = "ko",
+) -> Dict:
+    """Scan all active windows for Sub/Bass stereo phase cancellation & mono collapse risk."""
+    lang = lang if lang in ("ko", "en", "ja", "zh") else "ko"
+    sub_i = metric_names.index("Sub_ICCC") if "Sub_ICCC" in metric_names else -1
+    bass_i = metric_names.index("Bass_ICCC") if "Bass_ICCC" in metric_names else -1
+    if sub_i < 0 or bass_i < 0:
+        return {"severity": "good", "min_iccc": 1.0, "worst_time": 0.0, "worst_start_sec": 0, "title": "", "message": ""}
+
+    act_idx = np.where(active_mask)[0]
+    if len(act_idx) == 0:
+        act_idx = np.arange(len(times))
+
+    sub_vals = A_demo[act_idx, sub_i]
+    bass_vals = A_demo[act_idx, bass_i]
+    low_min = np.minimum(sub_vals, bass_vals)
+
+    w_pos = int(np.argmin(low_min))
+    w_idx = int(act_idx[w_pos])
+    min_iccc = float(low_min[w_pos])
+    worst_time = float(times[w_idx])
+    worst_start_sec = max(0, int(round(worst_time - 4.0)))
+    worst_band = "Sub" if float(sub_vals[w_pos]) <= float(bass_vals[w_pos]) else "Bass"
+    b_lbl = BAND_LABELS[lang][worst_band]
+    n_risk = int(np.sum(low_min < 0.15))
+
+    if min_iccc < 0.0:
+        severity = "critical"
+        title = {
+            "ko": f"저역 역위상(모노 상쇄) 위험 감지 ({fmt_mmss(worst_time)})",
+            "en": f"Low-End Phase Cancellation Risk ({fmt_mmss(worst_time)})",
+            "ja": f"低域の逆位相（モノラル打消し）リスク検出 ({fmt_mmss(worst_time)})",
+            "zh": f"检测到低频反相（单声道抵消）风险 ({fmt_mmss(worst_time)})",
+        }[lang]
+        message = {
+            "ko": f"{fmt_mmss(worst_time)} 부근에서 {b_lbl} 위상 상관도가 {min_iccc:+.2f}까지 떨어졌습니다 (위험 구간 {n_risk}곳). 클럽·폰 스피커 같은 모노 환경에서 저음이 푹 꺼질 수 있으니 120–150Hz 이하는 M/S EQ로 모노 정렬하세요.",
+            "en": f"Around {fmt_mmss(worst_time)}, {b_lbl} correlation drops to {min_iccc:+.2f} ({n_risk} risky windows). Bass may vanish on mono speakers/phones — mono-sum frequencies below 120–150Hz.",
+            "ja": f"{fmt_mmss(worst_time)} 付近で {b_lbl} の位相相関が {min_iccc:+.2f} まで低下しています（要注意 {n_risk}区間）。スマホやクラブのモノラル再生で低音が消える恐れがあるため、120–150Hz以下をモノラル化してください。",
+            "zh": f"在 {fmt_mmss(worst_time)} 附近，{b_lbl} 相位相关性降至 {min_iccc:+.2f}（共 {n_risk} 处风险段）。在手机或俱乐部单声道回放时低频可能明显抵消，建议用 M/S EQ 将 120–150Hz 以下收为单声道。",
+        }[lang]
+    elif min_iccc < 0.20:
+        severity = "warning"
+        title = {
+            "ko": f"저역 스테레오 폭이 다소 넓음 ({fmt_mmss(worst_time)})",
+            "en": f"Wide Low-End Stereo Image ({fmt_mmss(worst_time)})",
+            "ja": f"低域のステレオ幅がやや広め ({fmt_mmss(worst_time)})",
+            "zh": f"低频立体声宽度偏宽 ({fmt_mmss(worst_time)})",
+        }[lang]
+        message = {
+            "ko": f"{fmt_mmss(worst_time)} 부근 {b_lbl} 위상 상관도가 {min_iccc:+.2f}로 낮아 저역 펀치가 흐려질 수 있어요. 베이스·리버브의 120Hz 이하 Side 성분을 살짝 정리해 보세요.",
+            "en": f"Near {fmt_mmss(worst_time)}, {b_lbl} correlation dips to {min_iccc:+.2f}, which can soften low-end punch. Try trimming Side energy below 120Hz on bass or reverb.",
+            "ja": f"{fmt_mmss(worst_time)} 付近の {b_lbl} 位相相関が {min_iccc:+.2f} と低めで、低音の芯がぼやけやすいです。ベースやリバーブの120Hz以下のSide成分を軽く抑えてみてください。",
+            "zh": f"{fmt_mmss(worst_time)} 附近 {b_lbl} 相位相关性降至 {min_iccc:+.2f}，可能削弱低频凝聚力。建议适当削减贝斯或混响 120Hz 以下的侧声道成分。",
+        }[lang]
+    else:
+        severity = "good"
+        title = {
+            "ko": "저역 위상 · 모노 호환성 양호",
+            "en": "Clean Low-End Phase & Mono Compatibility",
+            "ja": "低域の位相・モノラル互換性は良好",
+            "zh": "低频相位与单声道兼容性良好",
+        }[lang]
+        message = {
+            "ko": f"전 구간 초저역·베이스 최소 위상 상관도가 {min_iccc:+.2f}로 안정적입니다. 모노 스피커에서도 저음이 단단하게 유지됩니다.",
+            "en": f"Minimum Sub/Bass phase correlation stays healthy at {min_iccc:+.2f} across the track — low-end translates cleanly to mono playback.",
+            "ja": f"全区間で超低域・ベースの最小位相相関は {min_iccc:+.2f} と安定しており、モノラル再生でも低音がしっかり残ります。",
+            "zh": f"全曲超低频与低频最小相位相关性保持在 {min_iccc:+.2f}，在单声道音箱或手机外放上也能保持扎实低频。",
+        }[lang]
+
+    return {
+        "severity": severity,
+        "min_iccc": round(min_iccc, 2),
+        "worst_time": worst_time,
+        "worst_start_sec": worst_start_sec,
+        "worst_band": worst_band,
+        "problem_count": n_risk,
+        "title": title,
+        "message": message,
+    }
 
 
 # ==============================================================================
@@ -1348,7 +1666,7 @@ def export_profile_json(lib: Dict[str, List[Dict]], engine: Optional["EchoTasteE
         ]
 
     payload = {
-        "echotaste_profile_version": "3.6",
+        "echotaste_profile_version": "3.7",
         "exported_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "online_refs": _clean_online(lib.get("online_refs", [])),
         "online_contrast": _clean_online(lib.get("online_contrast", [])),
@@ -2172,6 +2490,20 @@ class EchoTasteEngine:
             sl = slice(b_idx * per_bank_dim, (b_idx + 1) * per_bank_dim)
             bank_attr[b_name] = float(np.dot(w_B[sl], diff_B[sl]))
 
+        # Stage 1: Track-wide Mix vs. Arrangement cross-diagnosed coaching cards
+        med_exc_map = {m_name: float(med_excess[i]) for i, m_name in enumerate(self.metric_names)}
+        coach_tips: List[Dict[str, str]] = []
+        seen_tip_texts: Set[str] = set()
+        for d in dev_list[:8]:
+            card = classify_and_format_tip(d, med_exc_map, lang)
+            if card and card["text"] not in seen_tip_texts:
+                seen_tip_texts.add(card["text"])
+                coach_tips.append(card)
+            if len(coach_tips) >= 4:
+                break
+        tips = [c["text"] for c in coach_tips]
+
+        # Stage 1: Per-section weakest spots + targeted section prescriptions
         active_indices = np.where(active_mask)[0]
         sorted_act = active_indices[np.argsort(scores_total[active_indices])]
         weak_sections = []
@@ -2179,29 +2511,48 @@ class EchoTasteEngine:
             t_c = float(times[idx])
             if all(abs(t_c - w["time"]) >= 12.0 for w in weak_sections):
                 w_exc = excess_all[idx]
-                worst_i = int(np.argmax(np.abs(w_exc)))
+                w_exc_map = {m_name: float(w_exc[j]) for j, m_name in enumerate(self.metric_names)}
+                w_order = np.argsort(np.abs(w_exc))[::-1]
+                worst_i = int(w_order[0])
                 w_m = self.metric_names[worst_i]
                 w_z = float(w_exc[worst_i])
+
+                sec_tips: List[Dict[str, str]] = []
+                sec_seen: Set[str] = set()
+                for wi in w_order[:5]:
+                    m_i = self.metric_names[int(wi)]
+                    z_i = float(w_exc[int(wi)])
+                    if abs(z_i) < 0.45:
+                        break
+                    scard = classify_and_format_tip({"metric": m_i, "z_excess": z_i}, w_exc_map, lang)
+                    if scard and scard["text"] not in sec_seen:
+                        sec_seen.add(scard["text"])
+                        sec_tips.append(scard)
+                    if len(sec_tips) >= 2:
+                        break
+
                 weak_sections.append({
                     "time": t_c,
                     "start_sec": max(0, int(round(t_c - 4.0))),
+                    "end_sec": min(int(round(float(data["duration"][0]))), int(round(t_c + 4.0))),
                     "score": float(scores_total[idx]),
                     "score_A": float(scores_A[idx]),
                     "score_B": float(scores_B[idx]),
                     "top_issue_raw": w_m,
                     "top_issue_friendly": friendly_diff_note(w_m, w_z, lang),
                     "issue_z": w_z,
+                    "section_tips": sec_tips,
                 })
             if len(weak_sections) >= 3:
                 break
 
-        tips = []
-        for d in dev_list[:7]:
-            tip = translate_mixing_tip(d, lang)
-            if tip and tip not in tips:
-                tips.append(tip)
-            if len(tips) >= 4:
-                break
+        # Stage 1: Arrangement Energy Arc & Low-End Phase / Mono Guard
+        arrangement_arc = analyze_arrangement_arc(
+            A_demo, rms, active_mask, float(data["duration"][0]), self.metric_names, lang
+        )
+        low_end_phase = analyze_low_end_phase(
+            A_demo, times, active_mask, self.metric_names, lang
+        )
 
         band_names = [b[0] for b in BANDS]
         clr_idx = [self.metric_names.index(f"{b}_CLR_dB") for b in band_names]
@@ -2237,6 +2588,9 @@ class EchoTasteEngine:
             "bank_attr": bank_attr,
             "weak_sections": weak_sections,
             "mixing_tips": tips,
+            "coach_tips": coach_tips,
+            "arrangement_arc": arrangement_arc,
+            "low_end_phase": low_end_phase,
             "eq_data": eq_data,
         }
 

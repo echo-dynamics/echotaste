@@ -1,5 +1,5 @@
 """
-EchoTaste v3.6 — Local & Cloud-Ready Web App (Streamlit)
+EchoTaste v3.7 — Local & Cloud-Ready Web App (Streamlit)
 Multilingual (한국어 / English / 日本語 / 中文) GUI:
   - Zero Streamlit deprecation warnings (uses width="stretch" & st.iframe with version-safe fallback)
   - Globally distinct PCA 2D Taste Map axes (X and Y never repeat the same trait)
@@ -236,7 +236,11 @@ I18N: Dict[str, Dict[str, str]] = {
         "jump_listen": "▶ 여기부터 듣기",
         "eq_title": "6대역 사운드 밸런스 (기준 취향 범위 vs. 내 트랙)",
         "eq_caption": "진한 파란 띠가 내 취향의 핵심 범위(25~75%)입니다. 빨간 선이 파란 띠 밖으로 크게 벗어나면 위 믹싱 팁으로 다듬어 보세요.",
-        "tips_title": "바로 적용해 볼 믹싱 코치 팁",
+        "tips_title": "바로 적용해 볼 믹싱 · 편곡 코치 팁",
+        "arc_header": "📈 편곡 전개 · 에너지 아크",
+        "arc_flow": "구간 에너지 낙차 {db:.1f} dB · 초반 {e:.0f}% → 중반 {m:.0f}% → 후반 {l:.0f}%",
+        "phase_header": "🔊 저역 위상 · 모노 호환성",
+        "jump_phase": "▶ 위험 구간 바로 듣기",
         "tips_good": "주요 사운드 지표들이 목표 취향 범위 안에 아주 안정적으로 들어와 있어요!",
         "tech_expander": "🔧 전문가용 상세 수치 보기 (대역별 이탈 강도 & 시정수 뱅크)",
         "bank_fast": "순간 타격·어택 (5–25ms)",
@@ -406,7 +410,11 @@ I18N: Dict[str, Dict[str, str]] = {
         "jump_listen": "▶ Jump Here",
         "eq_title": "6-Band Tonal Balance (Sweet Spot vs. Track)",
         "eq_caption": "The darker blue band is your target vibe's sweet spot (25–75%). Big departures in the red line map to the mixing tips above.",
-        "tips_title": "Actionable Mixing Tips",
+        "tips_title": "Actionable Mix & Arrangement Tips",
+        "arc_header": "📈 Arrangement Energy Arc",
+        "arc_flow": "Dynamic lift {db:.1f} dB · Early {e:.0f}% → Mid {m:.0f}% → Late {l:.0f}%",
+        "phase_header": "🔊 Low-End Phase & Mono Check",
+        "jump_phase": "▶ Listen to Risky Spot",
         "tips_good": "All major mix metrics sit cleanly inside your target sweet spot!",
         "tech_expander": "🔧 Technical Details (Deviations & TD-RC Timescale Banks)",
         "bank_fast": "Transient / Attack (5–25ms)",
@@ -576,7 +584,11 @@ I18N: Dict[str, Dict[str, str]] = {
         "jump_listen": "▶ ここから試聴",
         "eq_title": "6帯域トーンバランス（基準レンジ vs 自作曲）",
         "eq_caption": "濃い青帯が目標タイプのスイートスポット（25〜75%）です。赤い線が大きく外れている帯域が上のミキシング助言に対応しています。",
-        "tips_title": "すぐ試せるミキシングのヒント",
+        "tips_title": "すぐ試せるミックス・編曲ヒント",
+        "arc_header": "📈 編曲展開・エネルギー推移",
+        "arc_flow": "強弱差 {db:.1f} dB · 序盤 {e:.0f}% → 中盤 {m:.0f}% → 終盤 {l:.0f}%",
+        "phase_header": "🔊 低域位相・モノラル互換",
+        "jump_phase": "▶ 要注意箇所を試聴",
         "tips_good": "主要なサウンド指標はすべて目標レンジ内にバランスよく収まっています！",
         "tech_expander": "🔧 詳細データを見る（帯域別の偏差・時定数バンク寄与）",
         "bank_fast": "瞬間アタック (5–25ms)",
@@ -746,7 +758,11 @@ I18N: Dict[str, Dict[str, str]] = {
         "jump_listen": "▶ 跳到这里试听",
         "eq_title": "6 频段音色平衡（目标甜点区 vs. 你的曲目）",
         "eq_caption": "深蓝带为目标偏好的核心范围（25–75%）。红线大幅偏离蓝带的位置可参考上方混音建议微调。",
-        "tips_title": "可直接上手的混音教练建议",
+        "tips_title": "可直接上手的混音与编曲建议",
+        "arc_header": "📈 编曲推进与能量曲线",
+        "arc_flow": "能量起伏 {db:.1f} dB · 前段 {e:.0f}% → 中段 {m:.0f}% → 后段 {l:.0f}%",
+        "phase_header": "🔊 低频相位与单声道检测",
+        "jump_phase": "▶ 跳到风险段试听",
         "tips_good": "各项核心声音指标都稳稳落在目标偏好区间内，整体平衡很棒！",
         "tech_expander": "🔧 查看专业详细参数（各指标偏离度与时间尺度贡献）",
         "bank_fast": "瞬态起音与打击 (5–25ms)",
@@ -1226,8 +1242,8 @@ def main() -> None:
         st.caption(t("page_sub", lang))
         if IS_CLOUD:
             st.caption(t("cloud_badge", lang))
-        if getattr(core, "CORE_VERSION", "old") != "3.6":
-            st.warning("⚠️ `echotaste_core.py` is outdated. Please upload the matching v3.6 `echotaste_core.py` too.")
+        if getattr(core, "CORE_VERSION", "old") != "3.7":
+            st.warning("⚠️ `echotaste_core.py` is outdated. Please upload the matching v3.7 `echotaste_core.py` too.")
         st.divider()
 
         if st.button(t("refresh_btn", lang), **BTN_STRETCH):
@@ -1806,10 +1822,29 @@ def main() -> None:
 
                     res = engine.diagnose_full_demo(demo_data, target_archetype_id=coach_target_id, lang=lang)
                     res["title"] = core.clean_track_title(Path(selected_name).stem)
+                    st.session_state["coach_demo_data"] = demo_data
+                    st.session_state["coach_target_id"] = coach_target_id
+                    st.session_state["coach_lang"] = lang
                     st.session_state["coach_result"] = res
                     st.session_state["coach_audio_bytes"] = selected_bytes
                     st.session_state["coach_audio_name"] = selected_name
                     st.session_state["coach_jump_sec"] = 0
+
+            # Auto re-translate cached diagnosis instantly (<10ms) if user switches UI language
+            if (
+                st.session_state.get("coach_demo_data") is not None
+                and st.session_state.get("coach_lang") != lang
+                and engine.is_fitted
+            ):
+                prev_title = st.session_state.get("coach_result", {}).get("title", "Demo")
+                re_res = engine.diagnose_full_demo(
+                    st.session_state["coach_demo_data"],
+                    target_archetype_id=st.session_state.get("coach_target_id"),
+                    lang=lang,
+                )
+                re_res["title"] = prev_title
+                st.session_state["coach_result"] = re_res
+                st.session_state["coach_lang"] = lang
 
             res = st.session_state.get("coach_result")
             audio_bytes = st.session_state.get("coach_audio_bytes")
@@ -1817,19 +1852,67 @@ def main() -> None:
                 st.divider()
                 best_a = res["best_arch"]
                 st.markdown(f"### 🎵 {res['title']}  &nbsp; `{t('matched_as', lang)}: Type {best_a['id']} ({_pick_lang(best_a['names'], lang)})`")
-                
+
                 m1, m2, m3, m4 = st.columns(4)
                 m1.metric(t("overall_match", lang), f"{res['overall_score']:.1f} / 100", help=t("help_overall", lang))
                 m2.metric(t("balance_score", lang), f"{res['score_A']:.1f} / 100", help=t("help_balance", lang))
                 m3.metric(t("flow_score", lang), f"{res['score_B']:.1f} / 100", help=t("help_flow", lang))
                 m4.metric("BPM", f"{res['est_bpm']:.1f}")
 
+                # Stage 1: Mix vs. Arrangement Cross-Diagnosed Coaching Tips
                 st.subheader(f"💡 {t('tips_title', lang)}")
-                if res["mixing_tips"]:
+                coach_tips = res.get("coach_tips")
+                if coach_tips:
+                    for idx, card in enumerate(coach_tips, 1):
+                        msg = f"**{idx}.** `{card['badge']}` &nbsp; {card['text']}"
+                        if card.get("category") == "phase":
+                            st.warning(msg)
+                        else:
+                            st.info(msg)
+                elif res.get("mixing_tips"):
                     for idx, tip in enumerate(res["mixing_tips"], 1):
                         st.info(f"**{idx}.** {tip}")
                 else:
                     st.success(t("tips_good", lang))
+
+                # Stage 1: Arrangement Energy Arc + Low-End Phase / Mono Guard
+                arc = res.get("arrangement_arc")
+                phase = res.get("low_end_phase")
+                if arc or phase:
+                    dc1, dc2 = st.columns(2)
+                    if arc:
+                        with dc1.container(border=True):
+                            st.markdown(f"**{t('arc_header', lang)}**")
+                            if arc["status"] == "healthy":
+                                st.success(f"**{arc['title']}**\n\n{arc['summary']}")
+                            elif arc["status"] in ("flat", "front_loaded"):
+                                st.warning(f"**{arc['title']}**\n\n{arc['summary']}")
+                            else:
+                                st.info(f"**{arc['title']}**\n\n{arc['summary']}")
+                            st.caption(
+                                t("arc_flow", lang).format(
+                                    db=arc["energy_contrast_db"],
+                                    e=arc["early_pct"],
+                                    m=arc["mid_pct"],
+                                    l=arc["late_pct"],
+                                )
+                            )
+                    if phase and phase.get("title"):
+                        with dc2.container(border=True):
+                            st.markdown(f"**{t('phase_header', lang)}**")
+                            if phase["severity"] == "critical":
+                                st.error(f"**{phase['title']}**\n\n{phase['message']}")
+                            elif phase["severity"] == "warning":
+                                st.warning(f"**{phase['title']}**\n\n{phase['message']}")
+                            else:
+                                st.success(f"**{phase['title']}**\n\n{phase['message']}")
+                            if phase["severity"] in ("critical", "warning") and audio_bytes is not None:
+                                if st.button(
+                                    f"{t('jump_phase', lang)} ({core.fmt_mmss(phase['worst_start_sec'])})",
+                                    key="jump_phase_btn",
+                                    **BTN_STRETCH,
+                                ):
+                                    st.session_state["coach_jump_sec"] = int(phase["worst_start_sec"])
 
                 st.subheader(t("timeline_title", lang))
                 st.caption(t("timeline_caption", lang))
@@ -1840,8 +1923,14 @@ def main() -> None:
                     wcols = st.columns(max(1, len(res["weak_sections"])))
                     for i, (wc, w) in enumerate(zip(wcols, res["weak_sections"])):
                         with wc.container(border=True):
-                            st.markdown(f"**⏱ {core.fmt_mmss(w['time'])}** &nbsp; `{w['score']:.0f} / 100`")
-                            st.caption(w["top_issue_friendly"])
+                            end_s = w.get("end_sec", int(round(w["time"] + 4.0)))
+                            st.markdown(
+                                f"**⏱ {core.fmt_mmss(w['start_sec'])} – {core.fmt_mmss(end_s)}** "
+                                f"&nbsp; `{w['score']:.0f} / 100`"
+                            )
+                            st.caption(f"**{w['top_issue_friendly']}**")
+                            for st_tip in w.get("section_tips", []):
+                                st.markdown(f"- `{st_tip['badge']}` {st_tip['text']}")
                             if st.button(f"{t('jump_listen', lang)} ({core.fmt_mmss(w['start_sec'])})", key=f"jump_{i}", **BTN_STRETCH):
                                 st.session_state["coach_jump_sec"] = int(w["start_sec"])
 
