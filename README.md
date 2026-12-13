@@ -42,9 +42,6 @@ streamlit run app.py
 - 로컬 음원은 `references/`(취향 곡), `contrast/`(비교군), `demo/`(자작곡) 폴더에 넣거나 웹 UI에서 바로 검색·업로드할 수 있습니다.
 - 클라우드 환경에서는 브라우저 주소창(`?p=...`) 자동 동기화로 F5 새로고침 복원 및 북마크를 지원하며, 장기 보관용 JSON 백업/복원도 제공합니다.
 
-### 2. REAPER DAW 연동 (`EchoSketch for REAPER`)
-`echosketch_cli.py`, `EchoSketch_Generate.lua`, `EchoSketch_Diagnose.lua`를 통해 EchoTaste 사운드 DNA 기반 4트랙 × 4Take MIDI 스케치 생성 및 1클릭 믹스 진단(타임라인 리전 자동 마킹 · AKG K702 저역 가드)을 REAPER 안에서 바로 실행할 수 있습니다.
-
 ---
 
 ## 📚 인용 (Citation)
