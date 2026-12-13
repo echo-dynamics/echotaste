@@ -19,7 +19,10 @@ import json
 import os
 import random
 import re
+import shutil
+import subprocess
 import tempfile
+import unicodedata
 import time
 import urllib.parse
 import urllib.request
@@ -137,10 +140,10 @@ TRACK_PREFIX_RE = re.compile(r"^\s*(?:\d{1,2}[-.]\d{1,2}|\d{1,3})\s*[-._)]\s*")
 BRACKET_ARTIST_RE = re.compile(r"^\s*\[([^\]]+)\]\s*(.+)$")
 YEAR_FOLDER_RE = re.compile(r"^(?:19|20)\d{2}\b")
 VERSION_SUFFIX_RE = re.compile(
-    r"\s*[\(\[](?:[^)\]]*(?:remaster|version|edit|mix|mono|stereo|live|demo|bonus|deluxe|acoustic|feat\.?|ft\.?)[^)\]]*)[\)\]]",
+    r"\s*[\(\[（【](?:[^)\]）】]*(?:remaster|version|ver\.?|edit|mix|mono|stereo|live|demo|bonus|deluxe|acoustic|feat\.?|ft\.?|instrumental|off\s*vocal)[^)\]）】]*)[\)\]）】]",
     re.IGNORECASE,
 )
-NON_ALNUM_RE = re.compile(r"[^a-z0-9가-힣ぁ-んァ-ヶ一-龯]+")
+NON_ALNUM_RE = re.compile(r"[^a-z0-9가-힣ㄱ-ㅎㅏ-ㅣぁ-んァ-ヶー々一-龯]+")
 
 
 def is_cloud_environment() -> bool:
@@ -154,9 +157,48 @@ def clean_track_title(raw_name: str) -> str:
     return cleaned if cleaned else raw_name
 
 
+def _strip_latin_accents(s: str) -> str:
+    out = []
+    for ch in s:
+        if ord(ch) < 128:
+            out.append(ch)
+            continue
+        if "LATIN" in unicodedata.name(ch, ""):
+            for dc in unicodedata.normalize("NFD", ch):
+                if unicodedata.category(dc) != "Mn":
+                    out.append(dc)
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 def normalize_text_token(s: str) -> str:
-    s = VERSION_SUFFIX_RE.sub("", s or "").strip().lower()
-    return NON_ALNUM_RE.sub("", s)
+    """
+    Universal Unicode normalizer: supports Japanese (Hiragana/Katakana/Kanji/ー/々/half-width),
+    Korean (Hangul + Jamo), Chinese (SC/TC), Cyrillic, Greek, Arabic, Thai, full-width ASCII,
+    and accented Latin (Björk == Bjork) without corrupting CJK/Hangul characters.
+    """
+    if not s:
+        return ""
+    s = unicodedata.normalize("NFKC", s)
+    s = VERSION_SUFFIX_RE.sub("", s).strip().casefold()
+    s = _strip_latin_accents(s)
+    return "".join(ch for ch in s if unicodedata.category(ch)[0] in ("L", "N"))
+
+
+def detect_itunes_countries(query: str) -> List[str]:
+    """Infer optimal Apple iTunes storefront(s) from query script for CJK / Korean / Japanese searches."""
+    q = unicodedata.normalize("NFKC", query or "")
+    has_kana = any("\u3040" <= c <= "\u30ff" for c in q)
+    has_hangul = any(("\uac00" <= c <= "\ud7a3") or ("\u3130" <= c <= "\u318f") for c in q)
+    has_han = any("\u4e00" <= c <= "\u9fff" for c in q)
+    if has_kana:
+        return ["JP", "US"]
+    if has_hangul:
+        return ["KR", "US"]
+    if has_han:
+        return ["JP", "TW", "US"]
+    return ["US"]
 
 
 def track_fingerprint(artist: str, title: str) -> str:
@@ -1005,12 +1047,44 @@ def apply_16khz_lpf(y: np.ndarray, sr: int = SR) -> np.ndarray:
     return signal.sosfiltfilt(sos, y, axis=1).astype(np.float32)
 
 
+def _find_ffmpeg_exe() -> Optional[str]:
+    exe = shutil.which("ffmpeg")
+    if exe:
+        return exe
+    try:
+        import imageio_ffmpeg  # type: ignore
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return None
+
+
+def _decode_via_ffmpeg_to_stereo(path: Path, sr: int = SR) -> np.ndarray:
+    exe = _find_ffmpeg_exe()
+    if not exe:
+        raise RuntimeError("ffmpeg not available for decoding this audio format (.m4a/AAC)")
+    with tempfile.TemporaryDirectory() as td:
+        wav_p = Path(td) / "decoded.wav"
+        cmd = [
+            exe, "-y", "-hide_banner", "-loglevel", "error",
+            "-i", str(path), "-ar", str(sr), "-ac", "2", "-f", "wav", str(wav_p),
+        ]
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=25)
+        if proc.returncode != 0 or not wav_p.exists() or wav_p.stat().st_size < 1000:
+            raise RuntimeError(f"ffmpeg decode failed ({proc.returncode})")
+        y_sf, _ = sf.read(str(wav_p), dtype="float32", always_2d=True)
+        return y_sf.T
+
+
 def load_audio_stereo(
     path: Path, max_sec: Optional[float] = None, return_lufs: bool = False
 ):
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        y, _ = librosa.load(str(path), sr=SR, mono=False)
+    y = None
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            y, _ = librosa.load(str(path), sr=SR, mono=False)
+    except Exception:
+        y = _decode_via_ffmpeg_to_stereo(path, sr=SR)
     if y.ndim == 1:
         y = np.vstack([y, y])
     elif y.shape[0] > 2:
@@ -2166,6 +2240,7 @@ class EchoTasteEngine:
         self.metric_names: List[str] = []
         self.ref_tracks: List[Dict] = []
         self.contrast_tracks: List[Dict] = []
+        self.failed_tracks: List[Dict] = []
         self.global_dna: Dict[str, float] = {}
         self.archetypes: List[Dict] = []
 
@@ -2295,11 +2370,13 @@ class EchoTasteEngine:
             self.is_fitted = False
             self.ref_tracks = []
             self.contrast_tracks = []
+            self.failed_tracks = []
             self.archetypes = []
             return 0, 0
 
         self.ref_tracks = []
         self.contrast_tracks = []
+        self.failed_tracks = []
         ref_A_list, ref_B_list, ref_groups = [], [], []
         neg_B_list, neg_groups = [], []       # Synthetic 6-defect Hard Negatives (for Defect Head)
         con_A_list, con_B_list, con_groups = [], [], []  # Real user Contrast tracks (for A & B Taste Heads)
@@ -2347,6 +2424,12 @@ class EchoTasteEngine:
                 make_hard_negs=True, mem_cache=mem_cache,
             )
             if data is None:
+                self.failed_tracks.append({
+                    "id": str(item["id"]),
+                    "name": label or str(item["id"]),
+                    "bucket": "online_refs",
+                    "provider": "iTunes" if is_itunes_track_id(str(item["id"])) else "Deezer",
+                })
                 continue
             self._append_ref(
                 display_name=label,
@@ -2427,6 +2510,12 @@ class EchoTasteEngine:
                 make_hard_negs=False, mem_cache=mem_cache,
             )
             if data is None:
+                self.failed_tracks.append({
+                    "id": str(item["id"]),
+                    "name": label or str(item["id"]),
+                    "bucket": "online_contrast",
+                    "provider": "iTunes" if is_itunes_track_id(str(item["id"])) else "Deezer",
+                })
                 continue
             B_phys = data["B"][:, :self.phys_dim]
             con_A_list.append(data["A"])
@@ -3302,7 +3391,7 @@ def is_junk_track(title: str, artist: str) -> bool:
 
 def _split_artist_title_query(query: str) -> Optional[Tuple[str, str]]:
     """Detect explicit 'Artist - Title' (or '—', ' / ') queries for exact structured search."""
-    q = (query or "").strip()
+    q = unicodedata.normalize("NFKC", query or "").strip()
     for sep in (" - ", " — ", " – ", " / "):
         if sep in q:
             left, right = q.split(sep, 1)
@@ -3550,43 +3639,59 @@ def _parse_itunes_track_item(tr: Dict) -> Optional[Dict]:
     }
 
 
-def search_itunes_tracks(query: str, limit: int = 10, country: str = "US") -> List[Dict]:
-    res = itunes_get_json(
-        "/search",
-        {"term": query, "media": "music", "entity": "song", "limit": min(50, max(1, limit)), "country": country},
-    )
+def search_itunes_tracks(query: str, limit: int = 10, country: str = "auto") -> List[Dict]:
+    countries = detect_itunes_countries(query) if (not country or country == "auto") else [country]
     items: List[Dict] = []
+    seen_ids: Set[str] = set()
     seen_fps: Set[str] = set()
-    for tr in res.get("results", []):
-        parsed = _parse_itunes_track_item(tr)
-        if not parsed:
-            continue
-        fp = track_fingerprint(parsed["artist"], parsed["title"])
-        if fp and fp in seen_fps:
-            continue
-        if fp:
-            seen_fps.add(fp)
-        items.append(parsed)
-        if len(items) >= limit:
-            break
+    for ctry in countries:
+        res = itunes_get_json(
+            "/search",
+            {"term": query, "media": "music", "entity": "song", "limit": min(50, max(1, limit)), "country": ctry},
+        )
+        for tr in res.get("results", []):
+            parsed = _parse_itunes_track_item(tr)
+            if not parsed or parsed["id"] in seen_ids:
+                continue
+            fp = track_fingerprint(parsed["artist"], parsed["title"])
+            if fp and fp in seen_fps:
+                continue
+            seen_ids.add(parsed["id"])
+            if fp:
+                seen_fps.add(fp)
+            items.append(parsed)
+            if len(items) >= limit:
+                return items
     return items
 
 
 def fetch_itunes_tracks_batch(track_ids: List[str]) -> Dict[str, Dict]:
-    """Batch-resolve up to 40 iTunes IDs per /lookup call to stay well within Apple rate limits."""
+    """Batch-resolve up to 40 iTunes IDs per /lookup call, with JP/KR storefront fallback for regional tracks."""
     raw_nums = [str(tid)[3:] for tid in track_ids if is_itunes_track_id(tid)]
     out: Dict[str, Dict] = {}
-    for start in range(0, len(raw_nums), 40):
-        chunk = raw_nums[start:start + 40]
-        if not chunk:
-            continue
-        res = itunes_get_json("/lookup", {"id": ",".join(chunk), "entity": "song"})
-        for tr in res.get("results", []):
-            parsed = _parse_itunes_track_item(tr)
-            if parsed:
-                out[parsed["id"]] = parsed
-        if start + 40 < len(raw_nums):
-            time.sleep(0.25)
+
+    def _lookup_chunk(nums: List[str], ctry: Optional[str] = None) -> None:
+        for start in range(0, len(nums), 40):
+            chunk = nums[start:start + 40]
+            if not chunk:
+                continue
+            params = {"id": ",".join(chunk), "entity": "song"}
+            if ctry:
+                params["country"] = ctry
+            res = itunes_get_json("/lookup", params)
+            for tr in res.get("results", []):
+                parsed = _parse_itunes_track_item(tr)
+                if parsed and parsed["id"] not in out:
+                    out[parsed["id"]] = parsed
+            if start + 40 < len(nums):
+                time.sleep(0.25)
+
+    _lookup_chunk(raw_nums, ctry=None)
+    for fb_ctry in ("JP", "KR"):
+        missing = [n for n in raw_nums if f"it_{n}" not in out]
+        if not missing:
+            break
+        _lookup_chunk(missing, ctry=fb_ctry)
     return out
 
 
@@ -3654,10 +3759,11 @@ def _artists_match_strict(target_artist: str, cand_artist: str) -> bool:
 
 
 def resolve_artist_tracks_itunes(artist_name: str, limit: int = 8) -> List[Dict]:
-    """Fetch 30s M4A previews for an exact artist match from Apple iTunes (no API key needed)."""
+    """Fetch 30s M4A previews for an exact artist match from Apple iTunes (auto JP/KR/US storefront)."""
+    ctry = detect_itunes_countries(artist_name)[0]
     res = itunes_get_json(
         "/search",
-        {"term": artist_name, "media": "music", "entity": "song", "attribute": "artistTerm", "limit": 20, "country": "US"},
+        {"term": artist_name, "media": "music", "entity": "song", "attribute": "artistTerm", "limit": 20, "country": ctry},
     )
     items: List[Dict] = []
     seen_fps: Set[str] = set()

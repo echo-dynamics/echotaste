@@ -206,6 +206,10 @@ I18N: Dict[str, Dict[str, str]] = {
         "added_con": "비교군에 추가했어요! 남은 후보 점수를 실시간 재계산합니다.",
         "skipped_msg": "이번 목록에서 넘겼어요 (다시 검색해도 뜨지 않습니다).",
         "already_added": "이미 등록된 곡이에요.",
+        "add_decode_fail": "⚠️ 이 곡의 30초 미리듣기 음원을 불러오거나 디코딩하지 못해 등록되지 않았어요. (iTunes M4A는 ffmpeg 필요 · Deezer 항목이나 다른 버전을 선택해 보세요)",
+        "failed_tracks_warn": "⚠️ 불러오기·디코딩에 실패해 목록에 반영되지 않은 항목이 {n}곡 있어요 (유령 항목).",
+        "failed_tracks_clean": "🧹 실패한 유령 항목 일괄 정리 ({n}곡)",
+        "failed_tracks_cleaned_msg": "불러오기 실패 항목 {n}곡을 깔끔하게 정리했어요!",
         "dna_section": "나의 평균 사운드 DNA",
         "axis_texture": "질감 밀도",
         "axis_texture_sub": "맑은 여백 ↔ 노이즈벽",
@@ -468,6 +472,10 @@ I18N: Dict[str, Dict[str, str]] = {
         "added_con": "Added to contrast set! Re-ranking remaining candidates live.",
         "skipped_msg": "Skipped (won't reappear in future discovery runs).",
         "already_added": "Already in your library.",
+        "add_decode_fail": "⚠️ Could not download or decode this 30s preview, so it was not added. (iTunes M4A requires ffmpeg — try a Deezer result or install ffmpeg/imageio-ffmpeg.)",
+        "failed_tracks_warn": "⚠️ {n} saved track(s) failed to load/decode and are hidden from analysis (ghost entries).",
+        "failed_tracks_clean": "🧹 Clean Up Failed Ghost Entries ({n})",
+        "failed_tracks_cleaned_msg": "Removed {n} failed track(s) from your library!",
         "dna_section": "Your Average Sound DNA",
         "axis_texture": "Texture Density",
         "axis_texture_sub": "Clean & Airy ↔ Noise Wall",
@@ -730,6 +738,10 @@ I18N: Dict[str, Dict[str, str]] = {
         "added_con": "比較用に追加しました！残りの候補スコアをリアルタイム更新します。",
         "skipped_msg": "スキップしました（今後の発掘には再表示されません）。",
         "already_added": "すでに登録されています。",
+        "add_decode_fail": "⚠️ この曲の30秒試聴音源を取得・デコードできなかったため登録しませんでした。（iTunes M4Aにはffmpegが必要・Deezer版をお試しください）",
+        "failed_tracks_warn": "⚠️ 読込・デコードに失敗して分析に含まれていない曲が {n} 曲あります。",
+        "failed_tracks_clean": "🧹 失敗項目をまとめて削除 ({n}曲)",
+        "failed_tracks_cleaned_msg": "読込失敗項目 {n} 曲を削除しました！",
         "dna_section": "あなたの平均サウンドDNA",
         "axis_texture": "質感の密度",
         "axis_texture_sub": "クリアな余白 ↔ 音の壁",
@@ -992,6 +1004,10 @@ I18N: Dict[str, Dict[str, str]] = {
         "added_con": "已加入对比排除！正在实时重排剩余候选分数。",
         "skipped_msg": "已跳过该曲目（之后挖掘不会重复出现）。",
         "already_added": "这首歌已经在你的库里啦。",
+        "add_decode_fail": "⚠️ 无法下载或解码该曲的 30 秒试听音频，因此未加入曲库。（iTunes M4A 需要 ffmpeg，可改选 Deezer 结果或安装 ffmpeg/imageio-ffmpeg）",
+        "failed_tracks_warn": "⚠️ 有 {n} 首已保存曲目因加载或解码失败而未计入列表。",
+        "failed_tracks_clean": "🧹 一键清理失败条目 ({n} 首)",
+        "failed_tracks_cleaned_msg": "已清理 {n} 首加载失败的曲目！",
         "dna_section": "我的平均声音 DNA",
         "axis_texture": "质感密度",
         "axis_texture_sub": "清透留白 ↔ 浓密音墙",
@@ -1937,21 +1953,43 @@ def main() -> None:
                         expired_msg=t("preview_expired_inline", lang),
                     )
                 if r3.button(t("btn_like", lang), key=f"s_like_{item['id']}", **BTN_STRETCH):
-                    if add_to_active_library("online_refs", item):
-                        st.session_state["online_search_results"] = [x for x in search_res if x["id"] != item["id"]]
-                        st.toast(t("added_like", lang))
-                        get_or_load_engine(force_reload=True, fast_refit=True)
-                        st.rerun()
-                    else:
+                    cur_lib_chk = get_active_library()
+                    if any(str(x.get("id", "")) == str(item["id"]) for x in cur_lib_chk.get("online_refs", [])):
                         st.toast(t("already_added", lang))
+                    else:
+                        with st.spinner(f"Analyzing: {item['artist']} - {item['title']}..."):
+                            d_chk, _, _ = core.load_or_compute_preview_track(
+                                str(item["id"]), item.get("preview", ""), CACHE_DIR, engine.tdrc,
+                                make_hard_negs=True, mem_cache=get_mem_cache(),
+                            )
+                        if d_chk is None:
+                            st.toast(t("add_decode_fail", lang))
+                        elif add_to_active_library("online_refs", item):
+                            st.session_state["online_search_results"] = [x for x in search_res if x["id"] != item["id"]]
+                            st.toast(t("added_like", lang))
+                            get_or_load_engine(force_reload=True, fast_refit=True)
+                            st.rerun()
+                        else:
+                            st.toast(t("already_added", lang))
                 if r4.button(t("btn_contrast", lang), key=f"s_con_{item['id']}", **BTN_STRETCH):
-                    if add_to_active_library("online_contrast", item):
-                        st.session_state["online_search_results"] = [x for x in search_res if x["id"] != item["id"]]
-                        st.toast(t("added_con", lang))
-                        get_or_load_engine(force_reload=True, fast_refit=True)
-                        st.rerun()
-                    else:
+                    cur_lib_chk = get_active_library()
+                    if any(str(x.get("id", "")) == str(item["id"]) for x in cur_lib_chk.get("online_contrast", [])):
                         st.toast(t("already_added", lang))
+                    else:
+                        with st.spinner(f"Analyzing: {item['artist']} - {item['title']}..."):
+                            d_chk, _, _ = core.load_or_compute_preview_track(
+                                str(item["id"]), item.get("preview", ""), CACHE_DIR, engine.tdrc,
+                                make_hard_negs=False, mem_cache=get_mem_cache(),
+                            )
+                        if d_chk is None:
+                            st.toast(t("add_decode_fail", lang))
+                        elif add_to_active_library("online_contrast", item):
+                            st.session_state["online_search_results"] = [x for x in search_res if x["id"] != item["id"]]
+                            st.toast(t("added_con", lang))
+                            get_or_load_engine(force_reload=True, fast_refit=True)
+                            st.rerun()
+                        else:
+                            st.toast(t("already_added", lang))
 
         with st.expander(t("upload_ref_header", lang), expanded=False):
             st.caption(t("upload_ref_desc", lang))
@@ -2832,6 +2870,26 @@ def main() -> None:
         n_fav = len(engine.ref_tracks)
         n_con = len(engine.contrast_tracks)
         n_skip = len(lib_now.get("dismissed", []))
+        failed_list = list(getattr(engine, "failed_tracks", []))
+        if failed_list:
+            with st.expander(t("failed_tracks_warn", lang).format(n=len(failed_list)), expanded=True):
+                if st.button(
+                    t("failed_tracks_clean", lang).format(n=len(failed_list)),
+                    key="t4_clean_failed_all",
+                ):
+                    for fl in failed_list:
+                        core.remove_item_from_library_dict(lib_now, fl["bucket"], fl["id"])
+                    save_active_library(lib_now)
+                    st.toast(t("failed_tracks_cleaned_msg", lang).format(n=len(failed_list)))
+                    get_or_load_engine(force_reload=True, fast_refit=True)
+                    st.rerun()
+                for fi, fl in enumerate(failed_list):
+                    fc1, fc2 = st.columns([4.8, 1.0])
+                    fc1.write(f"• {fl['name']}  `{fl['provider']}` (`{fl['bucket']}`)")
+                    if fc2.button(t("remove_btn", lang), key=f"t4_rm_fail_{fl['id']}_{fi}", **BTN_STRETCH):
+                        remove_from_active_library(fl["bucket"], fl["id"])
+                        get_or_load_engine(force_reload=True, fast_refit=True)
+                        st.rerun()
 
         # Map each ref track index -> Vibe Type ID for clear badges
         idx_to_arch: Dict[int, Dict] = {}
