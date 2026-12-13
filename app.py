@@ -159,6 +159,9 @@ I18N: Dict[str, Dict[str, str]] = {
         "backup_apply": "프로필 적용하기",
         "backup_ok": "프로필을 불러왔어요! ({n}곡 반영)",
         "backup_err": "올바른 EchoTaste 프로필 JSON 파일이 아니에요.",
+        "reset_confirm_chk": "⚠️ 현재 등록된 온라인 취향·비교군·넘긴 곡 목록을 모두 비웁니다 (cache/ 유지)",
+        "reset_btn": "🗑️ 현재 프로필 초기화",
+        "reset_ok": "프로필 목록을 깔끔하게 초기화했어요! (로컬 references/·contrast/ 폴더 파일은 그대로 유지됩니다)",
         "cloud_badge": "☁️ 클라우드 세션 모드 (주소창 자동 동기화로 F5 복원 · 북마크 가능)",
         "url_restored_ok": "🔄 주소창 링크에서 프로필 {n}곡을 자동 복원했어요!",
         "url_sync_trunc_note": "⚠️ 곡 수가 많아 주소창에는 최근 곡 위주로만 저장됩니다. 전체 보관에는 위 JSON 저장을 이용해 주세요.",
@@ -425,6 +428,9 @@ I18N: Dict[str, Dict[str, str]] = {
         "backup_apply": "Apply Profile",
         "backup_ok": "Profile loaded! ({n} tracks applied)",
         "backup_err": "That doesn't look like a valid EchoTaste profile JSON.",
+        "reset_confirm_chk": "⚠️ Clear all saved favorites, contrast, and skipped tracks (keeps cache/)",
+        "reset_btn": "🗑️ Reset Current Profile",
+        "reset_ok": "Profile cleared cleanly! (Local references/ & contrast/ folder files remain untouched.)",
         "cloud_badge": "☁️ Cloud Session Mode (URL auto-sync protects F5 refresh · bookmarkable)",
         "url_restored_ok": "🔄 Auto-restored {n} tracks from your URL profile!",
         "url_sync_trunc_note": "⚠️ Your library is large, so only the newest tracks fit in the URL. Download a JSON backup above to keep everything.",
@@ -691,6 +697,9 @@ I18N: Dict[str, Dict[str, str]] = {
         "backup_apply": "プロフィールを適用",
         "backup_ok": "プロフィールを復元しました！（{n}曲を反映）",
         "backup_err": "有効なEchoTasteプロフィールJSONではありません。",
+        "reset_confirm_chk": "⚠️ 登録済みのお気に入り・比較曲・スキップ履歴をすべて空にします（cache/保持）",
+        "reset_btn": "🗑️ 現在のプロフィールを初期化",
+        "reset_ok": "プロフィールを初期化しました！（ローカルの references/・contrast/ フォルダの音源は削除されません）",
         "cloud_badge": "☁️ クラウドモード（URL自動同期でF5復元・ブックマーク対応）",
         "url_restored_ok": "🔄 URLからプロフィール（{n}曲）を自動復元しました！",
         "url_sync_trunc_note": "⚠️ 曲数が多いためURLには一部のみ保存されます。全件保存には上のJSON保存をご利用ください。",
@@ -957,6 +966,9 @@ I18N: Dict[str, Dict[str, str]] = {
         "backup_apply": "应用配置",
         "backup_ok": "配置已加载！（已同步 {n} 首曲目）",
         "backup_err": "这不是有效的 EchoTaste 配置文件 JSON。",
+        "reset_confirm_chk": "⚠️ 清空当前已保存的偏好、对比与跳过记录（保留 cache/ 缓存）",
+        "reset_btn": "🗑️ 重置当前配置",
+        "reset_ok": "当前配置已清空！（本地 references/ 与 contrast/ 文件夹内的音频文件不会被删除）",
         "cloud_badge": "☁️ 云端会话模式（地址栏自动同步防 F5 丢失 · 支持收藏链接）",
         "url_restored_ok": "🔄 已从地址栏链接自动恢复 {n} 首曲目！",
         "url_sync_trunc_note": "⚠️ 曲库较大，地址栏仅保存最近部分曲目；完整保存请点击上方导出 JSON。",
@@ -1857,6 +1869,17 @@ def main() -> None:
                     st.error(t("backup_err", lang))
             if IS_CLOUD and st.session_state.get("url_sync_truncated"):
                 st.caption(t("url_sync_trunc_note", lang))
+            st.divider()
+            confirm_reset = st.checkbox(t("reset_confirm_chk", lang), value=False, key="chk_confirm_reset_profile")
+            if confirm_reset and st.button(t("reset_btn", lang), type="primary", key="btn_reset_profile", **BTN_STRETCH):
+                save_active_library(core.empty_library())
+                st.session_state["uploaded_tracks"] = {"refs": [], "contrast": []}
+                st.session_state.pop("disc_results", None)
+                st.session_state.pop("undo_snapshot", None)
+                st.session_state.pop("online_search_results", None)
+                st.toast(t("reset_ok", lang))
+                get_or_load_engine(force_reload=True, fast_refit=False)
+                st.rerun()
 
         st.divider()
         st.info(t("sidebar_tip", lang))

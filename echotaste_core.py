@@ -214,6 +214,21 @@ def is_itunes_track_id(track_id: str) -> bool:
     s = str(track_id or "").strip()
     return s.startswith("it_") and s[3:].isdigit()
 
+
+_EXTERNAL_PREVIEW_LOADER: Optional[Callable] = None
+
+
+def register_external_loader(fn: Optional[Callable]) -> None:
+    """Register an optional external track-feature loader callback for custom cached IDs."""
+    global _EXTERNAL_PREVIEW_LOADER
+    _EXTERNAL_PREVIEW_LOADER = fn
+
+
+def is_external_track_id(track_id: str) -> bool:
+    """True for non-Deezer/non-iTunes custom cached track IDs."""
+    s = str(track_id or "").strip()
+    return bool(s) and (not s.isdigit()) and (not is_itunes_track_id(s))
+
 def youtube_search_url(artist: str, title: str = "") -> str:
     """Build a direct YouTube search URL for one-click full-song listening in a new tab."""
     q = f"{(artist or '').strip()} {(title or '').strip()}".strip()
@@ -253,11 +268,42 @@ def get_floor_scale(metric_name: str) -> float:
     return 1.0
 
 
-def make_logreg(c_val: float) -> LogisticRegression:
+def make_logreg(c_val: float, class_weight: Optional[str] = "balanced") -> LogisticRegression:
     params = inspect.signature(LogisticRegression.__init__).parameters
     if "alpha" in params:
-        return LogisticRegression(alpha=1.0 / max(c_val, 1e-6), class_weight="balanced", max_iter=400)
-    return LogisticRegression(C=c_val, class_weight="balanced", max_iter=400)
+        return LogisticRegression(alpha=1.0 / max(c_val, 1e-6), class_weight=class_weight, max_iter=400)
+    return LogisticRegression(C=c_val, class_weight=class_weight, max_iter=400)
+
+
+def compute_track_balanced_weights(y_arr: np.ndarray, g_arr: np.ndarray) -> np.ndarray:
+    """
+    Track-Equal Sample Weighting (v4.5):
+      1) Every track casts an equal total vote regardless of duration (30s preview vs 3-8 min full track).
+      2) Positive (1) and Negative (0) classes carry identical total weight (50:50).
+      3) Mean window weight is normalized to 1.0 so L2 regularization C stays on its standard scale.
+    Always pair with `make_logreg(c_val, class_weight=None)` to avoid double class reweighting.
+    """
+    n = len(y_arr)
+    if n == 0:
+        return np.array([], dtype=np.float32)
+    w = np.zeros(n, dtype=np.float64)
+    for cls in (0, 1):
+        cls_mask = (y_arr == cls)
+        if not np.any(cls_mask):
+            continue
+        cls_gids = np.unique(g_arr[cls_mask])
+        n_trks = len(cls_gids)
+        for gid in cls_gids:
+            gm = cls_mask & (g_arr == gid)
+            cnt = int(np.sum(gm))
+            if cnt > 0:
+                w[gm] = 1.0 / (cnt * n_trks)
+    total_w = float(np.sum(w))
+    if total_w > 0.0:
+        w *= (n / total_w)
+    else:
+        w[:] = 1.0
+    return w.astype(np.float32)
 
 
 # ==============================================================================
@@ -1781,6 +1827,23 @@ def load_or_compute_preview_track(
         audio_bytes = prefetched_bytes
     else:
         audio_bytes = _fetch_preview_bytes(url_to_try) if url_to_try else b""
+    if is_external_track_id(track_id):
+        if _EXTERNAL_PREVIEW_LOADER is not None and preview_url:
+            try:
+                d_ext, hn_ext = _EXTERNAL_PREVIEW_LOADER(
+                    preview_url,
+                    track_id=str(track_id),
+                    cache_dir=cache_dir,
+                    tdrc=tdrc,
+                    make_hard_negs=make_hard_negs,
+                    mem_cache=mem_cache,
+                )
+                if d_ext is not None:
+                    return d_ext, hn_ext, False
+            except Exception:
+                pass
+        return None, None, False
+
     if len(audio_bytes) < 15_000:
         if is_itunes_track_id(track_id):
             fresh_it = fetch_itunes_track_meta(str(track_id))
@@ -2276,6 +2339,7 @@ class EchoTasteEngine:
         self.defect_auc: Optional[float] = None
         self.taste_win_auc: Optional[float] = None
         self.taste_track_auc: Optional[float] = None
+        self.oof_track_scores: List[Dict] = []
         self.is_fitted: bool = False
 
     def _compute_corridor(self, A_mat: np.ndarray) -> Dict[str, np.ndarray]:
@@ -2371,12 +2435,15 @@ class EchoTasteEngine:
             self.ref_tracks = []
             self.contrast_tracks = []
             self.failed_tracks = []
+            self.oof_track_scores = []
             self.archetypes = []
             return 0, 0
 
         self.ref_tracks = []
         self.contrast_tracks = []
         self.failed_tracks = []
+        self.oof_track_scores = []
+        gid_to_meta: Dict[int, Dict[str, Any]] = {}
         ref_A_list, ref_B_list, ref_groups = [], [], []
         neg_B_list, neg_groups = [], []       # Synthetic 6-defect Hard Negatives (for Defect Head)
         con_A_list, con_B_list, con_groups = [], [], []  # Real user Contrast tracks (for A & B Taste Heads)
@@ -2410,6 +2477,9 @@ class EchoTasteEngine:
                 neg_B_list=neg_B_list,
                 neg_groups=neg_groups,
             )
+            gid_to_meta[group_id] = {
+                "id": str(p), "name": clean_track_title(p.stem), "role": "ref", "source": "local", "bucket": "local_refs"
+            }
 
         for item in online_refs:
             step += 1
@@ -2419,8 +2489,9 @@ class EchoTasteEngine:
             label = f"{artist_nm} - {title_nm}".strip(" -")
             if progress_cb:
                 progress_cb(step / max(total_items, 1), label)
+            _url_ref = item.get("preview", "") or (item.get("link", "") if is_external_track_id(str(item["id"])) else "")
             data, hn_B, _ = load_or_compute_preview_track(
-                str(item["id"]), item.get("preview", ""), cache_dir, self.tdrc,
+                str(item["id"]), _url_ref, cache_dir, self.tdrc,
                 make_hard_negs=True, mem_cache=mem_cache,
             )
             if data is None:
@@ -2428,7 +2499,7 @@ class EchoTasteEngine:
                     "id": str(item["id"]),
                     "name": label or str(item["id"]),
                     "bucket": "online_refs",
-                    "provider": "iTunes" if is_itunes_track_id(str(item["id"])) else "Deezer",
+                    "provider": ("External" if is_external_track_id(str(item["id"])) else ("iTunes" if is_itunes_track_id(str(item["id"])) else "Deezer")),
                 })
                 continue
             self._append_ref(
@@ -2448,6 +2519,9 @@ class EchoTasteEngine:
                 preview=item.get("preview", ""),
                 link=item.get("link", ""),
             )
+            gid_to_meta[group_id] = {
+                "id": str(item["id"]), "name": label, "role": "ref", "source": "online", "bucket": "online_refs"
+            }
 
         for item in up_refs:
             step += 1
@@ -2473,6 +2547,9 @@ class EchoTasteEngine:
                 neg_B_list=neg_B_list,
                 neg_groups=neg_groups,
             )
+            gid_to_meta[group_id] = {
+                "id": str(item.get("id", f"up_{group_id}")), "name": label, "role": "ref", "source": "upload", "bucket": "upload_refs"
+            }
 
         c_gid = 10000
         for p in local_con_paths:
@@ -2496,6 +2573,9 @@ class EchoTasteEngine:
                 "source": "local",
                 "id": str(p),
             })
+            gid_to_meta[c_gid] = {
+                "id": str(p), "name": clean_track_title(p.stem), "role": "contrast", "source": "local", "bucket": "local_contrast"
+            }
 
         for item in online_cons:
             step += 1
@@ -2505,8 +2585,9 @@ class EchoTasteEngine:
             label = f"{artist_nm} - {title_nm}".strip(" -")
             if progress_cb:
                 progress_cb(step / max(total_items, 1), f"[Contrast] {label}")
+            _url_con = item.get("preview", "") or (item.get("link", "") if is_external_track_id(str(item["id"])) else "")
             data, _, _ = load_or_compute_preview_track(
-                str(item["id"]), item.get("preview", ""), cache_dir, self.tdrc,
+                str(item["id"]), _url_con, cache_dir, self.tdrc,
                 make_hard_negs=False, mem_cache=mem_cache,
             )
             if data is None:
@@ -2514,7 +2595,7 @@ class EchoTasteEngine:
                     "id": str(item["id"]),
                     "name": label or str(item["id"]),
                     "bucket": "online_contrast",
-                    "provider": "iTunes" if is_itunes_track_id(str(item["id"])) else "Deezer",
+                    "provider": ("External" if is_external_track_id(str(item["id"])) else ("iTunes" if is_itunes_track_id(str(item["id"])) else "Deezer")),
                 })
                 continue
             B_phys = data["B"][:, :self.phys_dim]
@@ -2529,6 +2610,9 @@ class EchoTasteEngine:
                 "preview": item.get("preview", ""),
                 "link": item.get("link", ""),
             })
+            gid_to_meta[c_gid] = {
+                "id": str(item["id"]), "name": label, "role": "contrast", "source": "online", "bucket": "online_contrast"
+            }
 
         for item in up_cons:
             step += 1
@@ -2549,6 +2633,9 @@ class EchoTasteEngine:
                 "source": "upload",
                 "id": str(item.get("id", f"upc_{c_gid}")),
             })
+            gid_to_meta[c_gid] = {
+                "id": str(item.get("id", f"upc_{c_gid}")), "name": label, "role": "contrast", "source": "upload", "bucket": "upload_contrast"
+            }
 
         if not self.ref_tracks:
             self.is_fitted = False
@@ -2600,11 +2687,13 @@ class EchoTasteEngine:
                     tr_idx = ~val_idx
                     if not np.any(val_idx) or len(set(y_def_all[tr_idx])) < 2:
                         continue
+                    sw_tr = compute_track_balanced_weights(y_def_all[tr_idx], g_def_all[tr_idx])
                     sc = StandardScaler()
-                    X_tr = self._soft_clip_z(sc.fit_transform(X_def_all[tr_idx]))
+                    sc.fit(X_def_all[tr_idx], sample_weight=sw_tr)
+                    X_tr = self._soft_clip_z(sc.transform(X_def_all[tr_idx]))
                     X_va = self._soft_clip_z(sc.transform(X_def_all[val_idx]))
-                    clf = make_logreg(c_val)
-                    clf.fit(X_tr, y_def_all[tr_idx])
+                    clf = make_logreg(c_val, class_weight=None)
+                    clf.fit(X_tr, y_def_all[tr_idx], sample_weight=sw_tr)
                     oof_probs[val_idx] = clf.predict_proba(X_va)[:, 1]
                     oof_mask[val_idx] = True
                 if np.any(oof_mask) and len(set(y_def_all[oof_mask])) >= 2:
@@ -2616,9 +2705,11 @@ class EchoTasteEngine:
                 self.defect_auc = best_auc
 
         self.best_C = best_C
-        X_def_scaled = self._soft_clip_z(self.scaler_B.fit_transform(X_def_all))
-        self.clf_B = make_logreg(best_C)
-        self.clf_B.fit(X_def_scaled, y_def_all)
+        sw_def_all = compute_track_balanced_weights(y_def_all, g_def_all)
+        self.scaler_B.fit(X_def_all, sample_weight=sw_def_all)
+        X_def_scaled = self._soft_clip_z(self.scaler_B.transform(X_def_all))
+        self.clf_B = make_logreg(best_C, class_weight=None)
+        self.clf_B.fit(X_def_scaled, y_def_all, sample_weight=sw_def_all)
 
         # --- Head 2 (v4.5 Orthogonal Late-Fusion): Separate A37 & B24 Taste Heads with Independent C ---
         self.has_A_taste_head = False
@@ -2671,11 +2762,13 @@ class EchoTasteEngine:
                         tr_idx = ~val_idx
                         if not np.any(val_idx) or len(set(y_taste_all[tr_idx])) < 2:
                             continue
+                        sw_tr = compute_track_balanced_weights(y_taste_all[tr_idx], g_taste_all[tr_idx])
                         sc = StandardScaler()
-                        X_tr = self._soft_clip_z(sc.fit_transform(X_mat[tr_idx]))
+                        sc.fit(X_mat[tr_idx], sample_weight=sw_tr)
+                        X_tr = self._soft_clip_z(sc.transform(X_mat[tr_idx]))
                         X_va = self._soft_clip_z(sc.transform(X_mat[val_idx]))
-                        clf_t = make_logreg(c_val)
-                        clf_t.fit(X_tr, y_taste_all[tr_idx])
+                        clf_t = make_logreg(c_val, class_weight=None)
+                        clf_t.fit(X_tr, y_taste_all[tr_idx], sample_weight=sw_tr)
                         logits_va = clf_t.decision_function(X_va)
                         oof_p[val_idx] = 1.0 / (1.0 + np.exp(-np.clip(logits_va / 2.2, -30.0, 30.0)))
                         oof_m[val_idx] = True
@@ -2708,15 +2801,18 @@ class EchoTasteEngine:
                     best_trk_y,
                 )
 
+            sw_taste_all = compute_track_balanced_weights(y_taste_all, g_taste_all)
+
             # 2a) Engine A Discriminative Taste Head (37-dim, prefers weak L2 C~1.0-2.0)
             best_C_A = float(prev_best_C_A) if (fast_refit and prev_best_C_A is not None) else 2.0
             c_grid_A = [best_C_A] if (fast_refit and prev_best_C_A is not None) else [0.05, 0.2, 1.0, 2.0, 5.0]
             best_C_A, _, a_trk_auc, trk_p_A, trk_y_A = _cv_fit_taste_head(X_A_taste_all, c_grid_A, best_C_A)
             self.best_C_A = best_C_A
             self.A_taste_track_auc = a_trk_auc
-            X_A_scaled = self._soft_clip_z(self.scaler_A_taste.fit_transform(X_A_taste_all))
-            self.clf_A_taste = make_logreg(best_C_A)
-            self.clf_A_taste.fit(X_A_scaled, y_taste_all)
+            self.scaler_A_taste.fit(X_A_taste_all, sample_weight=sw_taste_all)
+            X_A_scaled = self._soft_clip_z(self.scaler_A_taste.transform(X_A_taste_all))
+            self.clf_A_taste = make_logreg(best_C_A, class_weight=None)
+            self.clf_A_taste.fit(X_A_scaled, y_taste_all, sample_weight=sw_taste_all)
             self.has_A_taste_head = True
 
             # 2b) Engine B Discriminative Taste Head (288-dim, prefers strong L2 C~0.005-0.02)
@@ -2726,18 +2822,31 @@ class EchoTasteEngine:
             self.best_C_taste = best_C_t
             self.taste_win_auc = b_win_auc
             self.taste_track_auc = b_trk_auc
-            X_taste_scaled = self._soft_clip_z(self.scaler_B_taste.fit_transform(X_taste_all))
-            self.clf_B_taste = make_logreg(best_C_t)
-            self.clf_B_taste.fit(X_taste_scaled, y_taste_all)
+            self.scaler_B_taste.fit(X_taste_all, sample_weight=sw_taste_all)
+            X_taste_scaled = self._soft_clip_z(self.scaler_B_taste.transform(X_taste_all))
+            self.clf_B_taste = make_logreg(best_C_t, class_weight=None)
+            self.clf_B_taste.fit(X_taste_scaled, y_taste_all, sample_weight=sw_taste_all)
             self.has_taste_head = True
 
-            # 2c) Leak-Free Fused Orthogonal Late-Fusion Track AUC (0.40*A37 + 0.60*B24)
+            # 2c) Leak-Free Fused Orthogonal Late-Fusion Track AUC (0.40*A37 + 0.60*B24) + OOF X-Ray table
             shared_gids = sorted(set(trk_p_A.keys()) & set(trk_p_B.keys()))
             if shared_gids:
                 fy = [trk_y_B[g] for g in shared_gids]
                 fp = [0.40 * trk_p_A[g] + 0.60 * trk_p_B[g] for g in shared_gids]
                 if len(set(fy)) >= 2:
                     self.fused_taste_track_auc = float(roc_auc_score(fy, fp))
+                oof_rows = []
+                for g_id in shared_gids:
+                    meta_g = gid_to_meta.get(g_id, {"id": str(g_id), "name": str(g_id), "role": "ref" if trk_y_B[g_id] == 1 else "contrast", "source": "unknown", "bucket": ""})
+                    p_a_g = float(trk_p_A[g_id])
+                    p_b_g = float(trk_p_B[g_id])
+                    oof_rows.append({
+                        **meta_g,
+                        "oof_A": round(p_a_g * 100.0, 1),
+                        "oof_B": round(p_b_g * 100.0, 1),
+                        "oof_fused": round((0.40 * p_a_g + 0.60 * p_b_g) * 100.0, 1),
+                    })
+                self.oof_track_scores = oof_rows
 
         # Keep loto_auc backward-compatible (Defect Head CV AUC, fallback to Fused/Taste Track AUC)
         self.loto_auc = (
