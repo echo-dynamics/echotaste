@@ -34,7 +34,6 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 - クラウド版ではURL自動同期（`?p=...`）によるリロード復元・ブックマークとJSONバックアップに対応。
-- **REAPER DAW連携（`EchoSketch`）:** 好みDNAから4トラック×4TakeのMIDIスケッチ生成および1クリック診断リジョン出力が可能です。
 
 ---
 
