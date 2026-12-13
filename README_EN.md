@@ -34,7 +34,7 @@ External APIs (ListenBrainz, MusicBrainz, Deezer, iTunes) are strictly used to f
 git clone https://github.com/echo-dynamics/echotaste.git
 cd echotaste
 python -m venv .venv
-# Windows: .venv\Scriptsctivate  |  macOS/Linux: source .venv/bin/activate
+# Windows: .venv\Scripts\activate  |  macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
 streamlit run app.py
 ```
