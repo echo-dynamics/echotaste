@@ -34,7 +34,6 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 - 云端网页模式支持地址栏（`?p=...`）自动同步防 F5 丢失与 JSON 备份恢复。
-- **REAPER DAW 联动（`EchoSketch`）:** 可按声音 DNA 直接生成 4 轨 × 4 Take MIDI 草图并一键输出混音问题时间轴区段。
 
 ---
 
