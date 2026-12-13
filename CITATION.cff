@@ -1,38 +1,28 @@
 cff-version: 1.2.0
-message: "If you use this software, methodology, or any part of this repository in your research, audio workflow, or project, please cite it as below."
-type: software
-title: "EchoTaste: Asymmetric Trap-Dynamics Reservoir Computing & Psychoacoustic DSP for Waveform-Only Music Discovery and Demo Mix/Arrangement Coaching"
-abstract: >-
-  EchoTaste is a personal audio physics engine for taste mapping, obscure-first
-  music discovery, and demo mix/arrangement coaching that scores tracks purely
-  from audio waveforms without genre tags or listening-log bias. Following
-  Stage 0 preprocessing (44.1 kHz stereo, 6th-order 16 kHz Butterworth LPF,
-  -14 LUFS loudness normalization), it combines Engine A (37 explicit
-  psychoacoustic descriptors with non-parametric P25-P75 IQR corridors) and
-  Engine B (continuous dual-clock asymmetric trap-dynamics reservoir computing
-  across 5 ms-2 s timescales, 6 synthetic mix-defect hard negatives,
-  track-grouped cross-validation, and diagonal Mahalanobis proximity).
-  External open APIs (Deezer, Apple iTunes, ListenBrainz/MusicBrainz) are used
-  strictly to gather 30s audio previews while ranking remains 100%
-  waveform-driven, paired with mix-vs-arrangement cross-diagnosis, energy-arc
-  analysis, and low-end phase/mono compatibility checks.
+message: "If you use EchoTaste in your research, music production workflow, or audio evaluation, please cite it as below."
+title: "EchoTaste: Personal Audio Physics Sound DNA, Obscure Track Discovery, and Demo Mix Coach"
+version: "4.4"
+date-released: "2026-12-13"
 authors:
   - alias: "echo-dynamics"
-version: "4.3.0"
-date-released: "2026-12-12"
-url: "https://echotaste.streamlit.app"
 repository-code: "https://github.com/echo-dynamics/echotaste"
-license: "MIT"
+url: "https://github.com/echo-dynamics/echotaste"
+license: MIT
 keywords:
-  - "reservoir-computing"
-  - "trap-dynamics"
-  - "psychoacoustics"
-  - "audio-signal-processing"
-  - "music-information-retrieval"
-  - "music-discovery"
-  - "demo-mix-coaching"
-  - "arrangement-analysis"
-  - "audio-feature-extraction"
-  - "loudness-normalization"
-  - "mahalanobis-distance"
-  - "streamlit"
+  - audio-signal-processing
+  - music-information-retrieval
+  - psychoacoustics
+  - reservoir-computing
+  - asymmetric-td-rc
+  - decoupled-dual-head
+  - mixing-coach
+  - music-discovery
+abstract: >
+  EchoTaste is a tag-free audio physics analysis, obscure music discovery, and demo mixing/arrangement
+  coaching engine. It combines a 37-metric psychoacoustic corridor model (Engine A) with a continuous-time
+  asymmetric multi-timescale Time-Delay Reservoir Computing model (Engine B, 5 ms to 2 s) trained via a
+  Decoupled Dual-Head readout separating pure taste boundaries (Favorites vs. Real Contrast) from mix-defect
+  detection (Favorites vs. 6 synthetic audio perturbations). Version 4.4 introduces Decoupled Dual-Head Engine B
+  (+7.5 pp track-level contrast AUC and +3.3 pp defect AUC in 5-fold track-group CV), alongside v4.3's
+  unbiased autocorrelation tempo/free-rubato estimator, zero-key ListenBrainz/MusicBrainz scene graphs,
+  parallel preview prefetch, -16 LUFS auto-leveling playback.
