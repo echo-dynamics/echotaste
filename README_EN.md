@@ -40,7 +40,6 @@ streamlit run app.py
 ```
 - Drop local audio into `references/`, `contrast/`, and `demo/`, or start immediately in-browser via search, audio upload, or 1-click starter presets.
 - Cloud sessions auto-sync via compact URL query parameters (`?p=...`) for F5 refresh recovery and bookmarking, plus full JSON backup/restore.
-- **REAPER DAW Companion (`EchoSketch`):** Generate 4-track × 4-Take DNA-driven MIDI sketches (`EchoSketch_Generate.lua`) and run 1-click timeline mix diagnosis (`EchoSketch_Diagnose.lua`).
 
 ---
 
