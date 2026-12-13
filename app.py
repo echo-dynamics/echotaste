@@ -1,5 +1,5 @@
 """
-EchoTaste v4.3 — Local & Cloud-Ready Web App (Streamlit)
+EchoTaste v4.4 — Local & Cloud-Ready Web App (Streamlit)
 Multilingual (한국어 / English / 日本語 / 中文) GUI:
   - Zero Streamlit deprecation warnings (uses width="stretch" & st.iframe with version-safe fallback)
   - Globally distinct PCA 2D Taste Map axes (X and Y never repeat the same trait)
@@ -144,10 +144,12 @@ I18N: Dict[str, Dict[str, str]] = {
         "help_con": "내 취향과 미묘하게 다르거나 덜 손이 가는 비교 곡 수입니다. 사운드 결은 비슷한데 덜 끌리는 곡을 10곡 이상 넣어주면 추천 경계면이 훨씬 날카로워집니다.",
         "help_vibes": "장르 태그 없이 순수 소리 특징(질감·공간·리듬·음색·화성 움직임)만으로 내 취향 곡들을 자동 분류한 묶음 수입니다.",
         "help_fit": (
-            "고정값이 아니라 곡을 추가(👍/👎)할 때마다 실시간으로 다시 계산됩니다! "
-            "곡 단위로 묶어 교차 검증(Group CV)했을 때, 내 취향 곡과 비교군·열화 사운드를 얼마나 잘 가르는지(0~100%) 보여줍니다. "
-            "보통 75% 이상이면 안정적이며, 취향과 아주 비슷한 미묘한 비교군(👎)을 추가하면 시험이 어려워져 점수가 일시적으로 조금 내려갈 수 있지만 실제 추천은 더 정교해집니다."
+            "v4.4 분리 듀얼 헤드(Decoupled Dual-Head) 구조로 실시간 재계산됩니다! "
+            "비교군(👎)이 3곡 이상 쌓이면 **취향 전용 헤드**(실제 취향 vs 비교군, 발굴에 우선 사용)와 **열화 감지 헤드**(믹싱 왜곡 감지, 자작곡 코치에 우선 사용)가 서로 간섭 없이 따로 학습됩니다. "
+            "취향과 아주 비슷한 곡을 👎로 추가하면 취향 헤드 시험이 어려워져 수치는 60~70%대일 수 있지만 실제 발굴 경계면은 훨씬 날카로워집니다."
         ),
+        "dual_head_active": "🎯 취향 헤드 {taste} · 🎛️ 열화 헤드 {defect}",
+        "dual_head_warmup": "🎛️ 열화 헤드 {defect} (👎 3곡↑ 시 취향 전용 헤드 자동 활성)",
         "refresh_btn": "🔄 폴더·취향 전체 재계산",
         "backup_header": "💾 프로필 백업 · 불러오기",
         "backup_desc": "실수로 새로고침(F5)해도 주소창 링크로 자동 복원되며 북마크도 가능합니다. 장기 보관이나 150곡 이상일 때는 아래 JSON 백업을 함께 권장해요.",
@@ -404,10 +406,12 @@ I18N: Dict[str, Dict[str, str]] = {
         "help_con": "Tracks that don't quite click for you. Adding 10+ 'close-but-not-quite' tracks sharpens your taste boundary dramatically.",
         "help_vibes": "Number of distinct sound clusters automatically discovered from pure audio physics — no genre tags used.",
         "help_fit": (
-            "Not a fixed number — it recalculates every time you add tracks (👍/👎)! "
-            "It measures track-grouped cross-validation accuracy (0–100%) separating your favorites from contrast tracks and synthetic mix defects. "
-            "75%+ is healthy. Adding subtly different 'close call' 👎 tracks makes the test harder (so slight dips are normal), while making real discovery sharper."
+            "Recalculates live with v4.4 Decoupled Dual-Head architecture! "
+            "Once you have 3+ Contrast (👎) tracks, a dedicated **Taste Head** (Favorites vs Real Contrast, primary for Discovery) and a **Defect Head** (Mix-defect sensitivity, primary for Demo Coach) train separately without dilution. "
+            "Subtle 'close call' 👎 tracks keep Taste Head CV realistic (60–75%) while sharpening real-world discovery."
         ),
+        "dual_head_active": "🎯 Taste Head {taste} · 🎛️ Defect Head {defect}",
+        "dual_head_warmup": "🎛️ Defect Head {defect} (3+ 👎 tracks activates Taste Head)",
         "refresh_btn": "🔄 Full Recalculate Profile",
         "backup_header": "💾 Backup / Restore Profile",
         "backup_desc": "Your profile auto-syncs to the browser URL so accidental F5 refreshes restore automatically (and you can bookmark the link). Use JSON backup for long-term archives or 150+ tracks.",
@@ -664,10 +668,12 @@ I18N: Dict[str, Dict[str, str]] = {
         "help_con": "好みに少し合わない比較曲数です。音の雰囲気は近いのにピンと来ない曲を10曲以上入れると、好みの境界線がぐっと鋭くなります。",
         "help_vibes": "ジャンルタグを使わず、純粋な音の物理特徴（質感・空間・リズム・明るさ・和声の動き）だけで自動分類されたタイプ数です。",
         "help_fit": (
-            "固定値ではなく、曲を追加（👍/👎）するたびにリアルタイムで再計算されます！ "
-            "曲単位で交差検証（Group CV）した際、お気に入り曲と比較曲・劣化音をどれだけ見分けられるか（0〜100%）を示します。"
-            "75%以上なら良好で、好みに近い微妙に合わない曲（👎）を足すと難度が上がり一時的に少し下がることもありますが、実際の発掘精度はむしろ上がります。"
+            "v4.4 分離デュアルヘッド（Decoupled Dual-Head）でリアルタイム再計算されます！ "
+            "比較曲（👎）が3曲以上になると、**好み専用ヘッド**（発掘で優先使用）と**劣化検知ヘッド**（自作曲コーチで優先使用）が干渉せず個別に学習されます。 "
+            "好みに近い曲を👎に加えると好みヘッドの試験が難しくなり60〜75%台になりますが、実際の発掘精度はより鋭くなります。"
         ),
+        "dual_head_active": "🎯 好みヘッド {taste} · 🎛️ 劣化ヘッド {defect}",
+        "dual_head_warmup": "🎛️ 劣化ヘッド {defect}（👎 3曲以上で好み専用ヘッド自動有効）",
         "refresh_btn": "🔄 フォルダ・好みを全体再計算",
         "backup_header": "💾 プロフィール保存・復元",
         "backup_desc": "URLへ自動同期されるため誤ってリロード(F5)しても自動復元され、ブックマークも可能です。長期保存や150曲以上の場合はJSONバックアップも併用してください。",
@@ -924,10 +930,12 @@ I18N: Dict[str, Dict[str, str]] = {
         "help_con": "与你偏好微妙不同或不太想循环的对比曲目数。加入 10 首以上“听感接近但差点意思”的歌，能让推荐边界明显更锋利。",
         "help_vibes": "不使用任何流派标签，完全依据纯声音物理特征（质感、空间、节奏、音色、和声变化）自动聚类的风格分组数。",
         "help_fit": (
-            "这不是固定数值，每次点 👍/👎 添加曲目时都会实时重算！ "
-            "它通过按曲目分组的交叉验证（Group CV），衡量模型区分“偏好曲目”与“对比曲目及混音劣化样本”的能力（0–100%）。 "
-            "通常 75% 以上就很稳健；加入与偏好非常接近的对比曲（👎）时考题变难，分数可能会暂时略降，但实际挖掘会更精准。"
+            "采用 v4.4 分离双头（Decoupled Dual-Head）结构实时重算！ "
+            "当对比排除（👎）达到 3 首以上时，**偏好专用头**（用于挖掘排序）与**混音劣化头**（用于原创教练）将独立训练，避免合成劣化样本稀释真实偏好边界。 "
+            "加入风格接近的 👎 曲目时偏好头测试变难（约 60–75%），但真实挖掘命中率会更精准。"
         ),
+        "dual_head_active": "🎯 偏好头 {taste} · 🎛️ 劣化头 {defect}",
+        "dual_head_warmup": "🎛️ 劣化头 {defect}（👎 满 3 首自动启用偏好专用头）",
         "refresh_btn": "🔄 刷新文件夹与偏好模型",
         "backup_header": "💾 备份与恢复偏好配置",
         "backup_desc": "曲库会自动同步到浏览器地址栏，误按刷新(F5)也能自动恢复并可收藏书签。长期归档或超过 150 首时建议同时导出 JSON 备份。",
@@ -1483,6 +1491,7 @@ def get_or_load_engine(force_reload: bool = False, fast_refit: bool = False) -> 
     if force_reload or "engine" not in st.session_state:
         prev_eng = st.session_state.get("engine")
         prev_c = getattr(prev_eng, "best_C", None) if (fast_refit and prev_eng is not None) else None
+        prev_c_taste = getattr(prev_eng, "best_C_taste", None) if (fast_refit and prev_eng is not None) else None
 
         engine = core.EchoTasteEngine(tdrc=get_shared_tdrc())
         prog_placeholder = st.empty()
@@ -1503,6 +1512,8 @@ def get_or_load_engine(force_reload: bool = False, fast_refit: bool = False) -> 
             fit_kwargs["fast_refit"] = fast_refit
         if "prev_best_C" in fit_params:
             fit_kwargs["prev_best_C"] = prev_c
+        if "prev_best_C_taste" in fit_params:
+            fit_kwargs["prev_best_C_taste"] = prev_c_taste
         if "uploaded_tracks" in fit_params:
             fit_kwargs["uploaded_tracks"] = get_uploaded_tracks()
         engine.fit_from_workspace(BASE_DIR, **fit_kwargs)
@@ -1757,8 +1768,8 @@ def main() -> None:
         st.caption(t("page_sub", lang))
         if IS_CLOUD:
             st.caption(t("cloud_badge", lang))
-        if getattr(core, "CORE_VERSION", "old") != "4.3":
-            st.warning("⚠️ `echotaste_core.py` is outdated. Please upload the matching v4.3 `echotaste_core.py` too.")
+        if getattr(core, "CORE_VERSION", "old") != "4.4":
+            st.warning("⚠️ `echotaste_core.py` is outdated. Please upload the matching v4.4 `echotaste_core.py` too.")
         st.divider()
 
         if st.button(t("refresh_btn", lang), **BTN_STRETCH):
@@ -1775,8 +1786,21 @@ def main() -> None:
         c2.metric(t("con_songs", lang), len(engine.contrast_tracks), help=t("help_con", lang))
         c3, c4 = st.columns(2)
         c3.metric(t("vibe_types", lang), len(engine.archetypes), help=t("help_vibes", lang))
-        auc_txt = f"{engine.loto_auc * 100:.0f}%" if engine.loto_auc is not None else "—"
+        def_auc = getattr(engine, "defect_auc", engine.loto_auc)
+        tst_auc = getattr(engine, "taste_track_auc", None)
+        if getattr(engine, "has_taste_head", False) and tst_auc is not None:
+            auc_txt = f"{tst_auc * 100:.0f}%"
+        elif def_auc is not None:
+            auc_txt = f"{def_auc * 100:.0f}%"
+        else:
+            auc_txt = "—"
         c4.metric(t("model_fit", lang), auc_txt, help=t("help_fit", lang))
+        if engine.is_fitted:
+            def_s = f"{def_auc * 100:.0f}%" if def_auc is not None else "—"
+            if getattr(engine, "has_taste_head", False) and tst_auc is not None:
+                st.caption(t("dual_head_active", lang).format(taste=f"{tst_auc * 100:.0f}%", defect=def_s))
+            elif def_auc is not None:
+                st.caption(t("dual_head_warmup", lang).format(defect=def_s))
 
         st.divider()
         with st.expander(t("backup_header", lang), expanded=IS_CLOUD):

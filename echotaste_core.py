@@ -1,5 +1,5 @@
 """
-EchoTaste v4.3 — Core Audio Physics, Robust Tempo/Pulse Estimator, Deep Coach & Free Multi-Source Engine (KO / EN / JA / ZH)
+EchoTaste v4.4 — Core Audio Physics, Decoupled Dual-Head TD-RC, Robust Tempo/Pulse Estimator & Free Multi-Source Engine (KO / EN / JA / ZH)
 - Cache-compatible with v3.4 (v34_final / disc30_3pt_v34)
 - Improvements in v3.5:
   1) Globally optimal distinct PCA axis pairing (X and Y axes NEVER duplicate the same DNA trait)
@@ -64,8 +64,8 @@ MUSICBRAINZ_BASE = "https://musicbrainz.org/ws/2"
 LISTENBRAINZ_API_BASE = "https://api.listenbrainz.org/1"
 LISTENBRAINZ_LABS_BASE = "https://labs.api.listenbrainz.org"
 LASTFM_BASE = "https://ws.audioscrobbler.com/2.0/"
-CORE_VERSION = "4.3"
-USER_AGENT = "EchoTaste/4.3 (https://github.com/echotaste)"
+CORE_VERSION = "4.4"
+USER_AGENT = "EchoTaste/4.4 (https://github.com/echo-dynamics/echotaste)"
 
 BANDS = [
     ("Sub", 20, 80),
@@ -1938,7 +1938,7 @@ def export_profile_json(lib: Dict[str, List[Dict]], engine: Optional["EchoTasteE
         ]
 
     payload = {
-        "echotaste_profile_version": "4.3",
+        "echotaste_profile_version": "4.4",
         "exported_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "online_refs": _clean_online(lib.get("online_refs", [])),
         "online_contrast": _clean_online(lib.get("online_contrast", [])),
@@ -2176,12 +2176,22 @@ class EchoTasteEngine:
         self.pca_axis_meta: List[Dict] = []
         self.global_corridor: Dict[str, np.ndarray] = {}
 
+        # Decoupled Dual-Head Engine B (v4.4):
+        #   - Defect Head (scaler_B / clf_B): Ref vs 6 synthetic audio defects (Mix Coach & sanity guard)
+        #   - Taste Head  (scaler_B_taste / clf_B_taste): Ref vs Real Contrast tracks (Discovery primary)
         self.scaler_B = StandardScaler()
         self.clf_B: Optional[LogisticRegression] = None
         self.best_C: float = 0.2
+        self.scaler_B_taste = StandardScaler()
+        self.clf_B_taste: Optional[LogisticRegression] = None
+        self.best_C_taste: float = 0.05
+        self.has_taste_head: bool = False
         self.ref_B_mean: np.ndarray = np.array([])
         self.ref_B_dist_med: float = 1.0
         self.loto_auc: Optional[float] = None
+        self.defect_auc: Optional[float] = None
+        self.taste_win_auc: Optional[float] = None
+        self.taste_track_auc: Optional[float] = None
         self.is_fitted: bool = False
 
     def _compute_corridor(self, A_mat: np.ndarray) -> Dict[str, np.ndarray]:
@@ -2238,6 +2248,7 @@ class EchoTasteEngine:
         mem_cache: Optional[Dict] = None,
         fast_refit: bool = False,
         prev_best_C: Optional[float] = None,
+        prev_best_C_taste: Optional[float] = None,
         uploaded_tracks: Optional[Dict[str, List[Dict]]] = None,
         progress_cb: Optional[Callable[[float, str], None]] = None,
     ) -> Tuple[int, int]:
@@ -2280,7 +2291,8 @@ class EchoTasteEngine:
         self.ref_tracks = []
         self.contrast_tracks = []
         ref_A_list, ref_B_list, ref_groups = [], [], []
-        neg_B_list, neg_groups = [], []
+        neg_B_list, neg_groups = [], []       # Synthetic 6-defect Hard Negatives (for Defect Head)
+        con_B_list, con_groups = [], []       # Real user Contrast tracks (for Taste Head)
 
         step = 0
         group_id = 0
@@ -2382,8 +2394,8 @@ class EchoTasteEngine:
             except Exception:
                 continue
             B_phys = data["B"][:, :self.phys_dim]
-            neg_B_list.append(B_phys)
-            neg_groups.append(np.full(len(B_phys), c_gid, dtype=int))
+            con_B_list.append(B_phys)
+            con_groups.append(np.full(len(B_phys), c_gid, dtype=int))
             self.contrast_tracks.append({
                 "name": clean_track_title(p.stem),
                 "artist": parse_artist_from_local_path(p),
@@ -2406,8 +2418,8 @@ class EchoTasteEngine:
             if data is None:
                 continue
             B_phys = data["B"][:, :self.phys_dim]
-            neg_B_list.append(B_phys)
-            neg_groups.append(np.full(len(B_phys), c_gid, dtype=int))
+            con_B_list.append(B_phys)
+            con_groups.append(np.full(len(B_phys), c_gid, dtype=int))
             self.contrast_tracks.append({
                 "name": label,
                 "artist": artist_nm,
@@ -2427,8 +2439,8 @@ class EchoTasteEngine:
             if progress_cb:
                 progress_cb(step / max(total_items, 1), f"[Upload Contrast] {label}")
             B_phys = data["B"][:, :self.phys_dim]
-            neg_B_list.append(B_phys)
-            neg_groups.append(np.full(len(B_phys), c_gid, dtype=int))
+            con_B_list.append(B_phys)
+            con_groups.append(np.full(len(B_phys), c_gid, dtype=int))
             self.contrast_tracks.append({
                 "name": label,
                 "artist": item.get("artist", ""),
@@ -2449,49 +2461,129 @@ class EchoTasteEngine:
 
         self._build_archetypes()
 
-        # Fit Engine B with fast leak-proof Track-Group CV (5-fold when N > 6, LOTO when N <= 6)
+        # Fit Engine B (v4.4 Decoupled Dual-Head):
+        #   Head 1 (Defect Head): Ref vs 6-defect Hard Negatives -> clean mix-defect sensitivity (+3.3%p)
+        #   Head 2 (Taste Head):  Ref vs Real Contrast tracks    -> pure taste boundary without 85% dilution (+7.5%p)
         X_pos = np.vstack(ref_B_list)
-        X_neg = np.vstack(neg_B_list)
-        X_all = np.vstack([X_pos, X_neg])
-        y_all = np.concatenate([np.ones(len(X_pos), dtype=int), np.zeros(len(X_neg), dtype=int)])
-        groups = np.concatenate(ref_groups + neg_groups)
+        g_pos = np.concatenate(ref_groups)
+        unique_ref_gids = sorted(set(int(g) for g in g_pos))
+
+        # --- Head 1: Defect Head (fallback to real contrasts only if no synthetic hard negatives exist) ---
+        def_neg_list = neg_B_list if neg_B_list else con_B_list
+        def_neg_groups = neg_groups if neg_B_list else con_groups
+        X_def_neg = np.vstack(def_neg_list)
+        X_def_all = np.vstack([X_pos, X_def_neg])
+        y_def_all = np.concatenate([np.ones(len(X_pos), dtype=int), np.zeros(len(X_def_neg), dtype=int)])
+        g_def_all = np.concatenate(ref_groups + def_neg_groups)
 
         best_C = float(prev_best_C) if (fast_refit and prev_best_C is not None) else 0.2
-        self.loto_auc = None
-        unique_ref_gids = sorted(set(int(g) for g in np.concatenate(ref_groups)))
+        self.defect_auc = None
 
         if len(unique_ref_gids) >= 3:
-            # Partition track IDs into up to 5 leak-proof folds (5-6x faster than 30-fold LOTO!)
             n_folds = min(5, len(unique_ref_gids))
             folds: List[Set[int]] = [set() for _ in range(n_folds)]
             for idx_g, g_id in enumerate(unique_ref_gids):
                 folds[idx_g % n_folds].add(g_id)
+            if not neg_B_list and con_groups:
+                for idx_c, g_id in enumerate(sorted(set(int(g) for g in np.concatenate(con_groups)))):
+                    folds[idx_c % n_folds].add(g_id)
 
             c_grid = [best_C] if (fast_refit and prev_best_C is not None) else [0.02, 0.1, 0.5, 2.0]
             best_auc = -1.0
             for c_val in c_grid:
-                oof_probs = np.zeros(len(y_all), dtype=np.float32)
-                oof_mask = np.zeros(len(y_all), dtype=bool)
+                oof_probs = np.zeros(len(y_def_all), dtype=np.float32)
+                oof_mask = np.zeros(len(y_def_all), dtype=bool)
                 for fold_gids in folds:
-                    val_idx = np.isin(groups, list(fold_gids))
+                    val_idx = np.isin(g_def_all, list(fold_gids))
                     tr_idx = ~val_idx
+                    if not np.any(val_idx) or len(set(y_def_all[tr_idx])) < 2:
+                        continue
                     sc = StandardScaler()
-                    X_tr = self._soft_clip_z(sc.fit_transform(X_all[tr_idx]))
-                    X_va = self._soft_clip_z(sc.transform(X_all[val_idx]))
+                    X_tr = self._soft_clip_z(sc.fit_transform(X_def_all[tr_idx]))
+                    X_va = self._soft_clip_z(sc.transform(X_def_all[val_idx]))
                     clf = make_logreg(c_val)
-                    clf.fit(X_tr, y_all[tr_idx])
+                    clf.fit(X_tr, y_def_all[tr_idx])
                     oof_probs[val_idx] = clf.predict_proba(X_va)[:, 1]
                     oof_mask[val_idx] = True
-                auc = float(roc_auc_score(y_all[oof_mask], oof_probs[oof_mask]))
-                if auc > best_auc:
-                    best_auc = auc
-                    best_C = c_val
-            self.loto_auc = best_auc
+                if np.any(oof_mask) and len(set(y_def_all[oof_mask])) >= 2:
+                    auc = float(roc_auc_score(y_def_all[oof_mask], oof_probs[oof_mask]))
+                    if auc > best_auc:
+                        best_auc = auc
+                        best_C = c_val
+            if best_auc >= 0.0:
+                self.defect_auc = best_auc
 
         self.best_C = best_C
-        X_scaled = self._soft_clip_z(self.scaler_B.fit_transform(X_all))
+        X_def_scaled = self._soft_clip_z(self.scaler_B.fit_transform(X_def_all))
         self.clf_B = make_logreg(best_C)
-        self.clf_B.fit(X_scaled, y_all)
+        self.clf_B.fit(X_def_scaled, y_def_all)
+
+        # --- Head 2: Dedicated Taste Head (activated when >= 3 real Contrast tracks exist) ---
+        self.has_taste_head = False
+        self.clf_B_taste = None
+        self.taste_win_auc = None
+        self.taste_track_auc = None
+
+        unique_con_gids = sorted(set(int(g) for g in np.concatenate(con_groups))) if con_groups else []
+        if len(unique_con_gids) >= 3 and len(unique_ref_gids) >= 2:
+            X_con = np.vstack(con_B_list)
+            X_taste_all = np.vstack([X_pos, X_con])
+            y_taste_all = np.concatenate([np.ones(len(X_pos), dtype=int), np.zeros(len(X_con), dtype=int)])
+            g_taste_all = np.concatenate(ref_groups + con_groups)
+
+            best_C_t = float(prev_best_C_taste) if (fast_refit and prev_best_C_taste is not None) else 0.05
+            n_folds_t = min(5, len(unique_ref_gids), len(unique_con_gids))
+            if n_folds_t >= 2:
+                folds_t: List[Set[int]] = [set() for _ in range(n_folds_t)]
+                for idx_g, g_id in enumerate(unique_ref_gids):
+                    folds_t[idx_g % n_folds_t].add(g_id)
+                for idx_c, g_id in enumerate(unique_con_gids):
+                    folds_t[idx_c % n_folds_t].add(g_id)
+
+                c_grid_t = [best_C_t] if (fast_refit and prev_best_C_taste is not None) else [0.005, 0.02, 0.1, 0.5, 2.0]
+                best_t_win = -1.0
+                best_t_oof = None
+                for c_val in c_grid_t:
+                    oof_t = np.zeros(len(y_taste_all), dtype=np.float32)
+                    oof_t_mask = np.zeros(len(y_taste_all), dtype=bool)
+                    for fold_gids in folds_t:
+                        val_idx = np.isin(g_taste_all, list(fold_gids))
+                        tr_idx = ~val_idx
+                        if not np.any(val_idx) or len(set(y_taste_all[tr_idx])) < 2:
+                            continue
+                        sc = StandardScaler()
+                        X_tr = self._soft_clip_z(sc.fit_transform(X_taste_all[tr_idx]))
+                        X_va = self._soft_clip_z(sc.transform(X_taste_all[val_idx]))
+                        clf_t = make_logreg(c_val)
+                        clf_t.fit(X_tr, y_taste_all[tr_idx])
+                        oof_t[val_idx] = clf_t.predict_proba(X_va)[:, 1]
+                        oof_t_mask[val_idx] = True
+                    if np.any(oof_t_mask) and len(set(y_taste_all[oof_t_mask])) >= 2:
+                        auc_w = float(roc_auc_score(y_taste_all[oof_t_mask], oof_t[oof_t_mask]))
+                        if auc_w > best_t_win:
+                            best_t_win = auc_w
+                            best_C_t = c_val
+                            best_t_oof = (oof_t, oof_t_mask)
+
+                if best_t_win >= 0.0 and best_t_oof is not None:
+                    self.taste_win_auc = best_t_win
+                    oof_vec, oof_m = best_t_oof
+                    tr_y, tr_p = [], []
+                    for g_id in sorted(set(int(x) for x in g_taste_all[oof_m])):
+                        gm = oof_m & (g_taste_all == g_id)
+                        tr_y.append(int(y_taste_all[gm][0]))
+                        tr_p.append(float(np.mean(oof_vec[gm])))
+                    if len(set(tr_y)) >= 2:
+                        self.taste_track_auc = float(roc_auc_score(tr_y, tr_p))
+
+            self.best_C_taste = best_C_t
+            X_taste_scaled = self._soft_clip_z(self.scaler_B_taste.fit_transform(X_taste_all))
+            self.clf_B_taste = make_logreg(best_C_t)
+            self.clf_B_taste.fit(X_taste_scaled, y_taste_all)
+            self.has_taste_head = True
+
+        # Keep loto_auc backward-compatible (Defect Head CV AUC, fallback to Taste Track AUC)
+        self.loto_auc = self.defect_auc if self.defect_auc is not None else self.taste_track_auc
 
         X_pos_scaled = self._soft_clip_z(self.scaler_B.transform(X_pos))
         self.ref_B_mean = np.mean(X_pos_scaled, axis=0)
@@ -2763,10 +2855,27 @@ class EchoTasteEngine:
                 "B_mean_raw": np.mean(B_stack, axis=0),
             })
 
-    def _engine_b_window_scores(self, B_phys: np.ndarray, arch: Dict) -> Tuple[np.ndarray, np.ndarray]:
+    def _engine_b_window_scores(
+        self, B_phys: np.ndarray, arch: Dict, mode: str = "discovery"
+    ) -> Tuple[np.ndarray, np.ndarray]:
         B_scaled = self._soft_clip_z(self.scaler_B.transform(B_phys))
-        logits = self.clf_B.decision_function(B_scaled)
-        disc_prob = 1.0 / (1.0 + np.exp(-logits / 2.2))
+        logits_def = self.clf_B.decision_function(B_scaled)
+        prob_def = 1.0 / (1.0 + np.exp(-logits_def / 2.2))
+
+        if self.has_taste_head and self.clf_B_taste is not None:
+            B_t_sc = self._soft_clip_z(self.scaler_B_taste.transform(B_phys))
+            logits_t = self.clf_B_taste.decision_function(B_t_sc)
+            prob_taste = 1.0 / (1.0 + np.exp(-logits_t / 2.2))
+            # Smoothly ramp Taste Head authority as real Contrast tracks grow (3 -> 8+ tracks)
+            n_con = len(self.contrast_tracks)
+            conf = float(np.clip((n_con - 1) / 7.0, 0.35, 1.0))
+            if mode == "coach":
+                w_taste = 0.30 * conf
+            else:
+                w_taste = 0.85 * conf
+            disc_prob = w_taste * prob_taste + (1.0 - w_taste) * prob_def
+        else:
+            disc_prob = prob_def
 
         a_center = arch.get("B_center_sc", self.ref_B_mean)
         a_std = arch.get("B_std_sc", np.ones_like(a_center))
@@ -2811,7 +2920,7 @@ class EchoTasteEngine:
                 best_score_A = sc_a
                 best_arch = arch
 
-        scores_B_w, _ = self._engine_b_window_scores(B_act, best_arch)
+        scores_B_w, _ = self._engine_b_window_scores(B_act, best_arch, mode="discovery")
         score_B = float(np.mean(scores_B_w))
         total_score = 0.55 * best_score_A + 0.45 * score_B
 
@@ -2934,7 +3043,7 @@ class EchoTasteEngine:
         rms_exc_all = np.sqrt(np.mean(excess_all ** 2, axis=1))
         scores_A = 100.0 * np.exp(-0.35 * (rms_exc_all ** 2))
 
-        scores_B, B_scaled = self._engine_b_window_scores(B_phys, best_arch)
+        scores_B, B_scaled = self._engine_b_window_scores(B_phys, best_arch, mode="coach")
         scores_total = 0.60 * scores_A + 0.40 * scores_B
 
         med_excess = self._corridor_excess(demo_med_A[None, :], target_cor)[0]
