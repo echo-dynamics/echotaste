@@ -1,5 +1,5 @@
 """
-EchoTaste v4.4 — Local & Cloud-Ready Web App (Streamlit)
+EchoTaste v4.5 — Local & Cloud-Ready Web App (Streamlit)
 Multilingual (한국어 / English / 日本語 / 中文) GUI:
   - Zero Streamlit deprecation warnings (uses width="stretch" & st.iframe with version-safe fallback)
   - Globally distinct PCA 2D Taste Map axes (X and Y never repeat the same trait)
@@ -144,11 +144,11 @@ I18N: Dict[str, Dict[str, str]] = {
         "help_con": "내 취향과 미묘하게 다르거나 덜 손이 가는 비교 곡 수입니다. 사운드 결은 비슷한데 덜 끌리는 곡을 10곡 이상 넣어주면 추천 경계면이 훨씬 날카로워집니다.",
         "help_vibes": "장르 태그 없이 순수 소리 특징(질감·공간·리듬·음색·화성 움직임)만으로 내 취향 곡들을 자동 분류한 묶음 수입니다.",
         "help_fit": (
-            "v4.4 분리 듀얼 헤드(Decoupled Dual-Head) 구조로 실시간 재계산됩니다! "
-            "비교군(👎)이 3곡 이상 쌓이면 **취향 전용 헤드**(실제 취향 vs 비교군, 발굴에 우선 사용)와 **열화 감지 헤드**(믹싱 왜곡 감지, 자작곡 코치에 우선 사용)가 서로 간섭 없이 따로 학습됩니다. "
-            "취향과 아주 비슷한 곡을 👎로 추가하면 취향 헤드 시험이 어려워져 수치는 60~70%대일 수 있지만 실제 발굴 경계면은 훨씬 날카로워집니다."
+            "v4.5 직교 후기 융합(Orthogonal Late-Fusion) + Soft OOD Gate 구조로 실시간 재계산됩니다! "
+            "비교군(👎)이 3곡 이상 쌓이면 **Engine A 취향 헤드** (37개 톤·공간 지표)와 **Engine B 취향 헤드** (288차원 시간 동역학)가 각자 최적 정규화로 독립 학습된 뒤 융합(40:60)되어 발굴 순위를 매깁니다. "
+            "자작곡 코치는 별도의 **열화 감지 헤드**와 코리더를 그대로 유지합니다."
         ),
-        "dual_head_active": "🎯 취향 헤드 {taste} · 🎛️ 열화 헤드 {defect}",
+        "dual_head_active": "🎯 융합 {fused} (A {a_auc} + B {b_auc}) · 🎛️ 열화 {defect}",
         "dual_head_warmup": "🎛️ 열화 헤드 {defect} (👎 3곡↑ 시 취향 전용 헤드 자동 활성)",
         "refresh_btn": "🔄 폴더·취향 전체 재계산",
         "backup_header": "💾 프로필 백업 · 불러오기",
@@ -406,11 +406,11 @@ I18N: Dict[str, Dict[str, str]] = {
         "help_con": "Tracks that don't quite click for you. Adding 10+ 'close-but-not-quite' tracks sharpens your taste boundary dramatically.",
         "help_vibes": "Number of distinct sound clusters automatically discovered from pure audio physics — no genre tags used.",
         "help_fit": (
-            "Recalculates live with v4.4 Decoupled Dual-Head architecture! "
-            "Once you have 3+ Contrast (👎) tracks, a dedicated **Taste Head** (Favorites vs Real Contrast, primary for Discovery) and a **Defect Head** (Mix-defect sensitivity, primary for Demo Coach) train separately without dilution. "
-            "Subtle 'close call' 👎 tracks keep Taste Head CV realistic (60–75%) while sharpening real-world discovery."
+            "Recalculates live with v4.5 Orthogonal Late-Fusion + Soft OOD Gate! "
+            "Once you have 3+ Contrast (👎) tracks, **Engine A Taste Head (37 tonal/stereo metrics)** and **Engine B Taste Head (288-dim temporal dynamics)** train with independent regularization and fuse (40:60) for Discovery. "
+            "Demo Mix Coach keeps its dedicated **Defect Head** and IQR corridors intact."
         ),
-        "dual_head_active": "🎯 Taste Head {taste} · 🎛️ Defect Head {defect}",
+        "dual_head_active": "🎯 Fused {fused} (A {a_auc} + B {b_auc}) · 🎛️ Defect {defect}",
         "dual_head_warmup": "🎛️ Defect Head {defect} (3+ 👎 tracks activates Taste Head)",
         "refresh_btn": "🔄 Full Recalculate Profile",
         "backup_header": "💾 Backup / Restore Profile",
@@ -668,11 +668,11 @@ I18N: Dict[str, Dict[str, str]] = {
         "help_con": "好みに少し合わない比較曲数です。音の雰囲気は近いのにピンと来ない曲を10曲以上入れると、好みの境界線がぐっと鋭くなります。",
         "help_vibes": "ジャンルタグを使わず、純粋な音の物理特徴（質感・空間・リズム・明るさ・和声の動き）だけで自動分類されたタイプ数です。",
         "help_fit": (
-            "v4.4 分離デュアルヘッド（Decoupled Dual-Head）でリアルタイム再計算されます！ "
-            "比較曲（👎）が3曲以上になると、**好み専用ヘッド**（発掘で優先使用）と**劣化検知ヘッド**（自作曲コーチで優先使用）が干渉せず個別に学習されます。 "
-            "好みに近い曲を👎に加えると好みヘッドの試験が難しくなり60〜75%台になりますが、実際の発掘精度はより鋭くなります。"
+            "v4.5 直交レイトフュージョン（Orthogonal Late-Fusion）＋Soft OOD Gateでリアルタイム再計算されます！ "
+            "比較曲（👎）が3曲以上になると、**Engine A 好みヘッド**（37音響指標）と **Engine B 好みヘッド**（288次元時間動態）が個別の最適正則化で学習・融合（40:60）され発掘順位を決めます。"
+            "自作曲コーチは専用の**劣化検知ヘッド**とコリドーを維持します。"
         ),
-        "dual_head_active": "🎯 好みヘッド {taste} · 🎛️ 劣化ヘッド {defect}",
+        "dual_head_active": "🎯 融合 {fused} (A {a_auc} + B {b_auc}) · 🎛️ 劣化 {defect}",
         "dual_head_warmup": "🎛️ 劣化ヘッド {defect}（👎 3曲以上で好み専用ヘッド自動有効）",
         "refresh_btn": "🔄 フォルダ・好みを全体再計算",
         "backup_header": "💾 プロフィール保存・復元",
@@ -930,11 +930,11 @@ I18N: Dict[str, Dict[str, str]] = {
         "help_con": "与你偏好微妙不同或不太想循环的对比曲目数。加入 10 首以上“听感接近但差点意思”的歌，能让推荐边界明显更锋利。",
         "help_vibes": "不使用任何流派标签，完全依据纯声音物理特征（质感、空间、节奏、音色、和声变化）自动聚类的风格分组数。",
         "help_fit": (
-            "采用 v4.4 分离双头（Decoupled Dual-Head）结构实时重算！ "
-            "当对比排除（👎）达到 3 首以上时，**偏好专用头**（用于挖掘排序）与**混音劣化头**（用于原创教练）将独立训练，避免合成劣化样本稀释真实偏好边界。 "
-            "加入风格接近的 👎 曲目时偏好头测试变难（约 60–75%），但真实挖掘命中率会更精准。"
+            "采用 v4.5 正交后期融合（Orthogonal Late-Fusion）+ Soft OOD 门控结构实时重算！ "
+            "当对比排除（👎）达到 3 首以上时，**Engine A 偏好头**（37 维声学指标）与 **Engine B 偏好头**（288 维时间动态）将以各自最优正则化独立训练并按 40:60 融合排序；"
+            "原创混音教练仍保留专属**劣化头**与 IQR 区间。"
         ),
-        "dual_head_active": "🎯 偏好头 {taste} · 🎛️ 劣化头 {defect}",
+        "dual_head_active": "🎯 融合 {fused} (A {a_auc} + B {b_auc}) · 🎛️ 劣化 {defect}",
         "dual_head_warmup": "🎛️ 劣化头 {defect}（👎 满 3 首自动启用偏好专用头）",
         "refresh_btn": "🔄 刷新文件夹与偏好模型",
         "backup_header": "💾 备份与恢复偏好配置",
@@ -1492,6 +1492,7 @@ def get_or_load_engine(force_reload: bool = False, fast_refit: bool = False) -> 
         prev_eng = st.session_state.get("engine")
         prev_c = getattr(prev_eng, "best_C", None) if (fast_refit and prev_eng is not None) else None
         prev_c_taste = getattr(prev_eng, "best_C_taste", None) if (fast_refit and prev_eng is not None) else None
+        prev_c_a = getattr(prev_eng, "best_C_A", None) if (fast_refit and prev_eng is not None) else None
 
         engine = core.EchoTasteEngine(tdrc=get_shared_tdrc())
         prog_placeholder = st.empty()
@@ -1514,6 +1515,8 @@ def get_or_load_engine(force_reload: bool = False, fast_refit: bool = False) -> 
             fit_kwargs["prev_best_C"] = prev_c
         if "prev_best_C_taste" in fit_params:
             fit_kwargs["prev_best_C_taste"] = prev_c_taste
+        if "prev_best_C_A" in fit_params:
+            fit_kwargs["prev_best_C_A"] = prev_c_a
         if "uploaded_tracks" in fit_params:
             fit_kwargs["uploaded_tracks"] = get_uploaded_tracks()
         engine.fit_from_workspace(BASE_DIR, **fit_kwargs)
@@ -1768,8 +1771,8 @@ def main() -> None:
         st.caption(t("page_sub", lang))
         if IS_CLOUD:
             st.caption(t("cloud_badge", lang))
-        if getattr(core, "CORE_VERSION", "old") != "4.4":
-            st.warning("⚠️ `echotaste_core.py` is outdated. Please upload the matching v4.4 `echotaste_core.py` too.")
+        if getattr(core, "CORE_VERSION", "old") != "4.5":
+            st.warning("⚠️ `echotaste_core.py` is outdated. Please upload the matching v4.5 `echotaste_core.py` too.")
         st.divider()
 
         if st.button(t("refresh_btn", lang), **BTN_STRETCH):
@@ -1787,9 +1790,12 @@ def main() -> None:
         c3, c4 = st.columns(2)
         c3.metric(t("vibe_types", lang), len(engine.archetypes), help=t("help_vibes", lang))
         def_auc = getattr(engine, "defect_auc", engine.loto_auc)
-        tst_auc = getattr(engine, "taste_track_auc", None)
-        if getattr(engine, "has_taste_head", False) and tst_auc is not None:
-            auc_txt = f"{tst_auc * 100:.0f}%"
+        a_auc = getattr(engine, "A_taste_track_auc", None)
+        b_auc = getattr(engine, "taste_track_auc", None)
+        fused_auc = getattr(engine, "fused_taste_track_auc", None)
+        primary_taste = fused_auc if fused_auc is not None else b_auc
+        if getattr(engine, "has_taste_head", False) and primary_taste is not None:
+            auc_txt = f"{primary_taste * 100:.0f}%"
         elif def_auc is not None:
             auc_txt = f"{def_auc * 100:.0f}%"
         else:
@@ -1797,8 +1803,14 @@ def main() -> None:
         c4.metric(t("model_fit", lang), auc_txt, help=t("help_fit", lang))
         if engine.is_fitted:
             def_s = f"{def_auc * 100:.0f}%" if def_auc is not None else "—"
-            if getattr(engine, "has_taste_head", False) and tst_auc is not None:
-                st.caption(t("dual_head_active", lang).format(taste=f"{tst_auc * 100:.0f}%", defect=def_s))
+            if getattr(engine, "has_taste_head", False) and primary_taste is not None:
+                a_s = f"{a_auc * 100:.0f}%" if a_auc is not None else "—"
+                b_s = f"{b_auc * 100:.0f}%" if b_auc is not None else "—"
+                st.caption(
+                    t("dual_head_active", lang).format(
+                        fused=f"{primary_taste * 100:.0f}%", a_auc=a_s, b_auc=b_s, defect=def_s
+                    )
+                )
             elif def_auc is not None:
                 st.caption(t("dual_head_warmup", lang).format(defect=def_s))
 

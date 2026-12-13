@@ -1,7 +1,7 @@
 cff-version: 1.2.0
 message: "If you use EchoTaste in your research, music production workflow, or audio evaluation, please cite it as below."
 title: "EchoTaste: Personal Audio Physics Sound DNA, Obscure Track Discovery, and Demo Mix Coach"
-version: "4.4"
+version: "4.5"
 date-released: "2026-12-13"
 authors:
   - alias: "echo-dynamics"
@@ -15,14 +15,16 @@ keywords:
   - reservoir-computing
   - asymmetric-td-rc
   - decoupled-dual-head
+  - orthogonal-late-fusion
   - mixing-coach
   - music-discovery
 abstract: >
   EchoTaste is a tag-free audio physics analysis, obscure music discovery, and demo mixing/arrangement
-  coaching engine. It combines a 37-metric psychoacoustic corridor model (Engine A) with a continuous-time
-  asymmetric multi-timescale Time-Delay Reservoir Computing model (Engine B, 5 ms to 2 s) trained via a
-  Decoupled Dual-Head readout separating pure taste boundaries (Favorites vs. Real Contrast) from mix-defect
-  detection (Favorites vs. 6 synthetic audio perturbations). Version 4.4 introduces Decoupled Dual-Head Engine B
-  (+7.5 pp track-level contrast AUC and +3.3 pp defect AUC in 5-fold track-group CV), alongside v4.3's
-  unbiased autocorrelation tempo/free-rubato estimator, zero-key ListenBrainz/MusicBrainz scene graphs,
-  parallel preview prefetch, -16 LUFS auto-leveling playback.
+  coaching engine. It combines a 37-metric psychoacoustic model (Engine A) with a continuous-time
+  asymmetric multi-timescale Time-Delay Reservoir Computing model (Engine B, 5 ms to 2 s). Version 4.5
+  introduces Orthogonal Late-Fusion (40:60) pairing independently regularized Engine A (37-dim) and
+  Engine B (288-dim) Taste Heads with a Soft OOD Gate (1.8 sigma) for discovery (+16.1 pp track-level
+  AUC and +20 pp Top-20 hit rate in strict nested 5-fold track-group CV), while retaining IQR corridors
+  and a dedicated 6-defect readout head for demo mix coaching, alongside unbiased autocorrelation
+  tempo/free-rubato estimation, zero-key ListenBrainz/MusicBrainz scene graphs, parallel preview prefetch,
+  and -16 LUFS auto-leveling playback.

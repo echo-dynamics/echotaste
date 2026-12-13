@@ -1,5 +1,5 @@
 """
-EchoTaste v4.4 — Core Audio Physics, Decoupled Dual-Head TD-RC, Robust Tempo/Pulse Estimator & Free Multi-Source Engine (KO / EN / JA / ZH)
+EchoTaste v4.5 — Core Audio Physics, Orthogonal Late-Fusion (A37+B24) + Soft OOD Gate & Free Multi-Source Engine (KO / EN / JA / ZH)
 - Cache-compatible with v3.4 (v34_final / disc30_3pt_v34)
 - Improvements in v3.5:
   1) Globally optimal distinct PCA axis pairing (X and Y axes NEVER duplicate the same DNA trait)
@@ -64,8 +64,8 @@ MUSICBRAINZ_BASE = "https://musicbrainz.org/ws/2"
 LISTENBRAINZ_API_BASE = "https://api.listenbrainz.org/1"
 LISTENBRAINZ_LABS_BASE = "https://labs.api.listenbrainz.org"
 LASTFM_BASE = "https://ws.audioscrobbler.com/2.0/"
-CORE_VERSION = "4.4"
-USER_AGENT = "EchoTaste/4.4 (https://github.com/echo-dynamics/echotaste)"
+CORE_VERSION = "4.5"
+USER_AGENT = "EchoTaste/4.5 (https://github.com/echo-dynamics/echotaste)"
 
 BANDS = [
     ("Sub", 20, 80),
@@ -1938,7 +1938,7 @@ def export_profile_json(lib: Dict[str, List[Dict]], engine: Optional["EchoTasteE
         ]
 
     payload = {
-        "echotaste_profile_version": "4.4",
+        "echotaste_profile_version": "4.5",
         "exported_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "online_refs": _clean_online(lib.get("online_refs", [])),
         "online_contrast": _clean_online(lib.get("online_contrast", [])),
@@ -2176,15 +2176,24 @@ class EchoTasteEngine:
         self.pca_axis_meta: List[Dict] = []
         self.global_corridor: Dict[str, np.ndarray] = {}
 
-        # Decoupled Dual-Head Engine B (v4.4):
-        #   - Defect Head (scaler_B / clf_B): Ref vs 6 synthetic audio defects (Mix Coach & sanity guard)
-        #   - Taste Head  (scaler_B_taste / clf_B_taste): Ref vs Real Contrast tracks (Discovery primary)
+        # Orthogonal Late-Fusion Dual-Head Architecture (v4.5):
+        #   - Engine A Discriminative Taste Head (scaler_A_taste / clf_A_taste, 37-dim, weak L2 C~2.0)
+        #   - Engine B Defect Head (scaler_B / clf_B, 288-dim, Ref vs 6 synthetic audio defects -> Mix Coach)
+        #   - Engine B Taste Head  (scaler_B_taste / clf_B_taste, 288-dim, strong L2 C~0.005 -> Discovery)
+        #   - IQR Corridors serve as Vibe Type matcher, Mix Coach reference, and Soft OOD Gate (rms_exc > 1.8σ)
+        self.scaler_A_taste = StandardScaler()
+        self.clf_A_taste: Optional[LogisticRegression] = None
+        self.best_C_A: float = 2.0
+        self.has_A_taste_head: bool = False
+        self.A_taste_track_auc: Optional[float] = None
+        self.fused_taste_track_auc: Optional[float] = None
+
         self.scaler_B = StandardScaler()
         self.clf_B: Optional[LogisticRegression] = None
         self.best_C: float = 0.2
         self.scaler_B_taste = StandardScaler()
         self.clf_B_taste: Optional[LogisticRegression] = None
-        self.best_C_taste: float = 0.05
+        self.best_C_taste: float = 0.005
         self.has_taste_head: bool = False
         self.ref_B_mean: np.ndarray = np.array([])
         self.ref_B_dist_med: float = 1.0
@@ -2249,6 +2258,7 @@ class EchoTasteEngine:
         fast_refit: bool = False,
         prev_best_C: Optional[float] = None,
         prev_best_C_taste: Optional[float] = None,
+        prev_best_C_A: Optional[float] = None,
         uploaded_tracks: Optional[Dict[str, List[Dict]]] = None,
         progress_cb: Optional[Callable[[float, str], None]] = None,
     ) -> Tuple[int, int]:
@@ -2292,7 +2302,7 @@ class EchoTasteEngine:
         self.contrast_tracks = []
         ref_A_list, ref_B_list, ref_groups = [], [], []
         neg_B_list, neg_groups = [], []       # Synthetic 6-defect Hard Negatives (for Defect Head)
-        con_B_list, con_groups = [], []       # Real user Contrast tracks (for Taste Head)
+        con_A_list, con_B_list, con_groups = [], [], []  # Real user Contrast tracks (for A & B Taste Heads)
 
         step = 0
         group_id = 0
@@ -2394,6 +2404,7 @@ class EchoTasteEngine:
             except Exception:
                 continue
             B_phys = data["B"][:, :self.phys_dim]
+            con_A_list.append(data["A"])
             con_B_list.append(B_phys)
             con_groups.append(np.full(len(B_phys), c_gid, dtype=int))
             self.contrast_tracks.append({
@@ -2418,6 +2429,7 @@ class EchoTasteEngine:
             if data is None:
                 continue
             B_phys = data["B"][:, :self.phys_dim]
+            con_A_list.append(data["A"])
             con_B_list.append(B_phys)
             con_groups.append(np.full(len(B_phys), c_gid, dtype=int))
             self.contrast_tracks.append({
@@ -2439,6 +2451,7 @@ class EchoTasteEngine:
             if progress_cb:
                 progress_cb(step / max(total_items, 1), f"[Upload Contrast] {label}")
             B_phys = data["B"][:, :self.phys_dim]
+            con_A_list.append(data["A"])
             con_B_list.append(B_phys)
             con_groups.append(np.full(len(B_phys), c_gid, dtype=int))
             self.contrast_tracks.append({
@@ -2518,72 +2531,130 @@ class EchoTasteEngine:
         self.clf_B = make_logreg(best_C)
         self.clf_B.fit(X_def_scaled, y_def_all)
 
-        # --- Head 2: Dedicated Taste Head (activated when >= 3 real Contrast tracks exist) ---
+        # --- Head 2 (v4.5 Orthogonal Late-Fusion): Separate A37 & B24 Taste Heads with Independent C ---
+        self.has_A_taste_head = False
+        self.clf_A_taste = None
+        self.A_taste_track_auc = None
         self.has_taste_head = False
         self.clf_B_taste = None
         self.taste_win_auc = None
         self.taste_track_auc = None
+        self.fused_taste_track_auc = None
 
         unique_con_gids = sorted(set(int(g) for g in np.concatenate(con_groups))) if con_groups else []
         if len(unique_con_gids) >= 3 and len(unique_ref_gids) >= 2:
-            X_con = np.vstack(con_B_list)
-            X_taste_all = np.vstack([X_pos, X_con])
-            y_taste_all = np.concatenate([np.ones(len(X_pos), dtype=int), np.zeros(len(X_con), dtype=int)])
+            X_A_pos = all_ref_A
+            X_A_con = np.vstack(con_A_list)
+            X_A_taste_all = np.vstack([X_A_pos, X_A_con])
+
+            X_B_con = np.vstack(con_B_list)
+            X_taste_all = np.vstack([X_pos, X_B_con])
+            y_taste_all = np.concatenate([np.ones(len(X_pos), dtype=int), np.zeros(len(X_B_con), dtype=int)])
             g_taste_all = np.concatenate(ref_groups + con_groups)
 
-            best_C_t = float(prev_best_C_taste) if (fast_refit and prev_best_C_taste is not None) else 0.05
             n_folds_t = min(5, len(unique_ref_gids), len(unique_con_gids))
+            folds_t: List[Set[int]] = []
             if n_folds_t >= 2:
-                folds_t: List[Set[int]] = [set() for _ in range(n_folds_t)]
+                folds_t = [set() for _ in range(n_folds_t)]
                 for idx_g, g_id in enumerate(unique_ref_gids):
                     folds_t[idx_g % n_folds_t].add(g_id)
                 for idx_c, g_id in enumerate(unique_con_gids):
                     folds_t[idx_c % n_folds_t].add(g_id)
 
-                c_grid_t = [best_C_t] if (fast_refit and prev_best_C_taste is not None) else [0.005, 0.02, 0.1, 0.5, 2.0]
-                best_t_win = -1.0
-                best_t_oof = None
-                for c_val in c_grid_t:
-                    oof_t = np.zeros(len(y_taste_all), dtype=np.float32)
-                    oof_t_mask = np.zeros(len(y_taste_all), dtype=bool)
+            def _cv_fit_taste_head(
+                X_mat: np.ndarray,
+                c_grid_local: List[float],
+                default_c: float,
+            ) -> Tuple[float, Optional[float], Optional[float], Dict[int, float], Dict[int, int]]:
+                chosen_c = default_c
+                best_trk_auc = -1.0
+                best_win_auc: Optional[float] = None
+                best_trk_p: Dict[int, float] = {}
+                best_trk_y: Dict[int, int] = {}
+                if not folds_t:
+                    return chosen_c, None, None, best_trk_p, best_trk_y
+
+                for c_val in c_grid_local:
+                    oof_p = np.zeros(len(y_taste_all), dtype=np.float32)
+                    oof_m = np.zeros(len(y_taste_all), dtype=bool)
                     for fold_gids in folds_t:
                         val_idx = np.isin(g_taste_all, list(fold_gids))
                         tr_idx = ~val_idx
                         if not np.any(val_idx) or len(set(y_taste_all[tr_idx])) < 2:
                             continue
                         sc = StandardScaler()
-                        X_tr = self._soft_clip_z(sc.fit_transform(X_taste_all[tr_idx]))
-                        X_va = self._soft_clip_z(sc.transform(X_taste_all[val_idx]))
+                        X_tr = self._soft_clip_z(sc.fit_transform(X_mat[tr_idx]))
+                        X_va = self._soft_clip_z(sc.transform(X_mat[val_idx]))
                         clf_t = make_logreg(c_val)
                         clf_t.fit(X_tr, y_taste_all[tr_idx])
-                        oof_t[val_idx] = clf_t.predict_proba(X_va)[:, 1]
-                        oof_t_mask[val_idx] = True
-                    if np.any(oof_t_mask) and len(set(y_taste_all[oof_t_mask])) >= 2:
-                        auc_w = float(roc_auc_score(y_taste_all[oof_t_mask], oof_t[oof_t_mask]))
-                        if auc_w > best_t_win:
-                            best_t_win = auc_w
-                            best_C_t = c_val
-                            best_t_oof = (oof_t, oof_t_mask)
+                        logits_va = clf_t.decision_function(X_va)
+                        oof_p[val_idx] = 1.0 / (1.0 + np.exp(-np.clip(logits_va / 2.2, -30.0, 30.0)))
+                        oof_m[val_idx] = True
 
-                if best_t_win >= 0.0 and best_t_oof is not None:
-                    self.taste_win_auc = best_t_win
-                    oof_vec, oof_m = best_t_oof
-                    tr_y, tr_p = [], []
+                    if not np.any(oof_m) or len(set(y_taste_all[oof_m])) < 2:
+                        continue
+                    win_auc = float(roc_auc_score(y_taste_all[oof_m], oof_p[oof_m]))
+                    cur_y: Dict[int, int] = {}
+                    cur_p: Dict[int, float] = {}
                     for g_id in sorted(set(int(x) for x in g_taste_all[oof_m])):
                         gm = oof_m & (g_taste_all == g_id)
-                        tr_y.append(int(y_taste_all[gm][0]))
-                        tr_p.append(float(np.mean(oof_vec[gm])))
-                    if len(set(tr_y)) >= 2:
-                        self.taste_track_auc = float(roc_auc_score(tr_y, tr_p))
+                        cur_y[g_id] = int(y_taste_all[gm][0])
+                        cur_p[g_id] = float(np.mean(oof_p[gm]))
+                    y_vals = [cur_y[g] for g in cur_y]
+                    p_vals = [cur_p[g] for g in cur_y]
+                    if len(set(y_vals)) >= 2:
+                        trk_auc = float(roc_auc_score(y_vals, p_vals))
+                        if trk_auc > best_trk_auc:
+                            best_trk_auc = trk_auc
+                            best_win_auc = win_auc
+                            chosen_c = c_val
+                            best_trk_p = cur_p
+                            best_trk_y = cur_y
 
+                return (
+                    chosen_c,
+                    best_win_auc,
+                    (best_trk_auc if best_trk_auc >= 0.0 else None),
+                    best_trk_p,
+                    best_trk_y,
+                )
+
+            # 2a) Engine A Discriminative Taste Head (37-dim, prefers weak L2 C~1.0-2.0)
+            best_C_A = float(prev_best_C_A) if (fast_refit and prev_best_C_A is not None) else 2.0
+            c_grid_A = [best_C_A] if (fast_refit and prev_best_C_A is not None) else [0.05, 0.2, 1.0, 2.0, 5.0]
+            best_C_A, _, a_trk_auc, trk_p_A, trk_y_A = _cv_fit_taste_head(X_A_taste_all, c_grid_A, best_C_A)
+            self.best_C_A = best_C_A
+            self.A_taste_track_auc = a_trk_auc
+            X_A_scaled = self._soft_clip_z(self.scaler_A_taste.fit_transform(X_A_taste_all))
+            self.clf_A_taste = make_logreg(best_C_A)
+            self.clf_A_taste.fit(X_A_scaled, y_taste_all)
+            self.has_A_taste_head = True
+
+            # 2b) Engine B Discriminative Taste Head (288-dim, prefers strong L2 C~0.005-0.02)
+            best_C_t = float(prev_best_C_taste) if (fast_refit and prev_best_C_taste is not None) else 0.005
+            c_grid_t = [best_C_t] if (fast_refit and prev_best_C_taste is not None) else [0.005, 0.02, 0.1, 0.5, 2.0]
+            best_C_t, b_win_auc, b_trk_auc, trk_p_B, trk_y_B = _cv_fit_taste_head(X_taste_all, c_grid_t, best_C_t)
             self.best_C_taste = best_C_t
+            self.taste_win_auc = b_win_auc
+            self.taste_track_auc = b_trk_auc
             X_taste_scaled = self._soft_clip_z(self.scaler_B_taste.fit_transform(X_taste_all))
             self.clf_B_taste = make_logreg(best_C_t)
             self.clf_B_taste.fit(X_taste_scaled, y_taste_all)
             self.has_taste_head = True
 
-        # Keep loto_auc backward-compatible (Defect Head CV AUC, fallback to Taste Track AUC)
-        self.loto_auc = self.defect_auc if self.defect_auc is not None else self.taste_track_auc
+            # 2c) Leak-Free Fused Orthogonal Late-Fusion Track AUC (0.40*A37 + 0.60*B24)
+            shared_gids = sorted(set(trk_p_A.keys()) & set(trk_p_B.keys()))
+            if shared_gids:
+                fy = [trk_y_B[g] for g in shared_gids]
+                fp = [0.40 * trk_p_A[g] + 0.60 * trk_p_B[g] for g in shared_gids]
+                if len(set(fy)) >= 2:
+                    self.fused_taste_track_auc = float(roc_auc_score(fy, fp))
+
+        # Keep loto_auc backward-compatible (Defect Head CV AUC, fallback to Fused/Taste Track AUC)
+        self.loto_auc = (
+            self.defect_auc if self.defect_auc is not None
+            else (self.fused_taste_track_auc if self.fused_taste_track_auc is not None else self.taste_track_auc)
+        )
 
         X_pos_scaled = self._soft_clip_z(self.scaler_B.transform(X_pos))
         self.ref_B_mean = np.mean(X_pos_scaled, axis=0)
@@ -2872,7 +2943,7 @@ class EchoTasteEngine:
             if mode == "coach":
                 w_taste = 0.30 * conf
             else:
-                w_taste = 0.85 * conf
+                w_taste = 0.90 * conf
             disc_prob = w_taste * prob_taste + (1.0 - w_taste) * prob_def
         else:
             disc_prob = prob_def
@@ -2882,7 +2953,8 @@ class EchoTasteEngine:
         a_med = arch.get("B_dist_med", self.ref_B_dist_med)
 
         dists = np.sqrt(np.mean(((B_scaled - a_center) / a_std) ** 2, axis=1))
-        prox_factor = np.exp(-0.20 * np.maximum(0.0, (dists / a_med) - 1.10) ** 2)
+        prox_thresh = 1.60 if mode == "discovery" else 1.10
+        prox_factor = np.exp(-0.20 * np.maximum(0.0, (dists / a_med) - prox_thresh) ** 2)
         return (100.0 * disc_prob * prox_factor), B_scaled
 
     def score_candidate(
@@ -2908,21 +2980,46 @@ class EchoTasteEngine:
         if not candidates:
             candidates = self.archetypes
 
-        best_score_A = -1.0
+        best_score_A_cor = -1.0
+        best_rms_exc = 99.0
         best_arch = candidates[0]
         arch_breakdown = {}
         for arch in self.archetypes:
             exc = self._corridor_excess(A_act, arch["corridor"])
             rms_exc = np.sqrt(np.mean(exc ** 2, axis=1))
             sc_a = float(np.mean(100.0 * np.exp(-0.35 * (rms_exc ** 2))))
+            mean_rms = float(np.mean(rms_exc))
             arch_breakdown[arch["id"]] = round(sc_a, 1)
-            if arch in candidates and sc_a > best_score_A:
-                best_score_A = sc_a
-                best_arch = arch
+            if arch in candidates:
+                if sc_a > best_score_A_cor:
+                    best_score_A_cor = sc_a
+                    best_arch = arch
+                if mean_rms < best_rms_exc:
+                    best_rms_exc = mean_rms
 
         scores_B_w, _ = self._engine_b_window_scores(B_act, best_arch, mode="discovery")
-        score_B = float(np.mean(scores_B_w))
-        total_score = 0.55 * best_score_A + 0.45 * score_B
+        score_B_raw = float(np.mean(scores_B_w))
+
+        # v4.5 Discovery Scoring: Orthogonal Late-Fusion (A37 + B24) * Soft OOD Gate (rms_exc > 1.8σ)
+        if self.has_A_taste_head and self.clf_A_taste is not None and self.has_taste_head:
+            n_con = len(self.contrast_tracks)
+            conf = float(np.clip((n_con - 1) / 7.0, 0.35, 1.0))
+            ood_gate = float(np.exp(-0.25 * max(0.0, best_rms_exc - 1.80) ** 2))
+
+            A_sc = self._soft_clip_z(self.scaler_A_taste.transform(A_act))
+            logits_A = self.clf_A_taste.decision_function(A_sc)
+            prob_A = float(np.mean(1.0 / (1.0 + np.exp(-np.clip(logits_A / 2.2, -30.0, 30.0)))))
+            score_A_disc = 100.0 * prob_A * ood_gate
+
+            best_score_A = (1.0 - conf) * best_score_A_cor + conf * score_A_disc
+            score_B = score_B_raw * ((1.0 - conf) + conf * ood_gate)
+            w_A = 0.55 - 0.15 * conf  # Smoothly shifts 0.55/0.45 -> 0.40/0.60 as contrasts grow
+            w_B = 1.0 - w_A
+            total_score = w_A * best_score_A + w_B * score_B
+        else:
+            best_score_A = best_score_A_cor
+            score_B = score_B_raw
+            total_score = 0.55 * best_score_A + 0.45 * score_B
 
         med_exc = self._corridor_excess(med_A[None, :], best_arch["corridor"])[0]
         worst_i = int(np.argmax(np.abs(med_exc)))
