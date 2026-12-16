@@ -36,7 +36,11 @@ This document records the core audio signal-processing, machine-learning, and UX
 ### ADR-02: Stage 0 Leak-Proof Normalization & Centered Log-Ratio (`CLR_dB`)
 * **Context:** With small personal datasets (10–50 tracks), linear classifiers easily exploit mastering loudness (`-8` vs `-14 LUFS`) or codec cutoff differences (FLAC 22 kHz vs. 128 kbps MP3 16 kHz) instead of musical texture. Furthermore, linear total-power band ratios distorted EQ diagnosis on mid-heavy tracks (`Pyramid Song`: boosting LowMid by `+6 dB` made Air/Sub appear `-3.8 dB` deficient).
 * **Decision:** Enforce stereo 44.1 kHz load → 6th-order zero-phase `16 kHz` Butterworth LPF (`sosfiltfilt`) → `-14.0 LUFS` ITU-R BS.1770 normalization (with `0.95` peak ceiling) before all feature extraction, and compute band balance via **Centered Log-Ratio**:
-  $$\text{CLR}_b = L_b - \frac{1}{6}\sum_{j=1}^{6} L_j$$
+
+$$
+\text{CLR}_b = L_b - \frac{1}{6}\sum_{j=1}^{6} L_j
+$$
+
 * **Trade-off:** Intentionally discards ultrasonic content above 16 kHz and absolute mastering loudness so FLAC, WAV, Deezer MP3, and iTunes M4A sit on one fair physical plane.
 
 ### ADR-03: Asymmetric Trap-Dynamics Reservoir (τ<sub>up</sub> ≪ τ<sub>down</sub>) & Removing `Beat(Gated)`
