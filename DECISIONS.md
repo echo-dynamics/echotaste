@@ -36,7 +36,11 @@
 ### ADR-02: Stage 0 누수 차단 정규화 & 중심 로그 비율 (`CLR_dB`)
 * **배경:** 소표본(10~50곡) 환경에서는 분류기가 음악 질감 대신 마스터링 음압(`-8` vs `-14 LUFS`)이나 파일 포맷 컷오프(FLAC 22 kHz vs. MP3 16 kHz)를 지름길로 학습한다. 또한 선형 총에너지 대비 비율은 중역 지배 곡(`Pyramid Song`)에서 `LowMid +6 dB` 주입 시 타 대역이 `-3.8 dB` 부족한 것으로 오진하는 왜곡을 일으켰다.
 * **결정:** 모든 입력에 `44.1 kHz 스테레오` → 6차 제로-위상 `16 kHz` Butterworth LPF(`sosfiltfilt`) → `-14.0 LUFS` 정규화(`0.95` 피크 보호)를 강제하고, 6대역 음량 밸런스는 로그 평균을 빼는 **Centered Log-Ratio**로 계산한다.
-  $$\text{CLR}_b = L_b - \frac{1}{6}\sum_{j=1}^{6} L_j$$
+
+$$
+\text{CLR}_b = L_b - \frac{1}{6}\sum_{j=1}^{6} L_j
+$$
+
 * **감수한 트레이드오프:** 16 kHz 초고역 정보와 절대 마스터링 음압 차이를 의도적으로 제거해 FLAC·WAV·Deezer MP3·iTunes M4A를 동일한 물리 잣대에 올린다.
 
 ### ADR-03: 비대칭 트랩 동역학 (τ<sub>up</sub> ≪ τ<sub>down</sub>) 및 `Beat(Gated)` 제거
