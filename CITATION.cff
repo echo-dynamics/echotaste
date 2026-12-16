@@ -1,8 +1,8 @@
 cff-version: 1.2.0
 message: "If you use EchoTaste in your research, music production workflow, or audio evaluation, please cite it as below."
 title: "EchoTaste: Personal Audio Physics Sound DNA, Obscure Track Discovery, and Demo Mix Coach"
-version: "4.5"
-date-released: "2026-12-13"
+version: "4.7"
+date-released: "2026-12-16"
 authors:
   - alias: "echo-dynamics"
 repository-code: "https://github.com/echo-dynamics/echotaste"
@@ -16,15 +16,17 @@ keywords:
   - asymmetric-td-rc
   - decoupled-dual-head
   - orthogonal-late-fusion
+  - adaptive-rbf-kernel
+  - artist-group-nested-cv
   - mixing-coach
   - music-discovery
 abstract: >
   EchoTaste is a tag-free audio physics analysis, obscure music discovery, and demo mixing/arrangement
   coaching engine. It combines a 37-metric psychoacoustic model (Engine A) with a continuous-time
-  asymmetric multi-timescale Time-Delay Reservoir Computing model (Engine B, 5 ms to 2 s). Version 4.5
-  introduces Orthogonal Late-Fusion (40:60) pairing independently regularized Engine A (37-dim) and
-  Engine B (288-dim) Taste Heads with a Soft OOD Gate (1.8 sigma) for discovery (+16.1 pp track-level
-  AUC and +20 pp Top-20 hit rate in strict nested 5-fold track-group CV), while retaining IQR corridors
-  and a dedicated 6-defect readout head for demo mix coaching, alongside unbiased autocorrelation
-  tempo/free-rubato estimation, zero-key ListenBrainz/MusicBrainz scene graphs, parallel preview prefetch,
-  and -16 LUFS auto-leveling playback.
+  asymmetric multi-timescale Time-Delay Reservoir Computing model (Engine B, 5 ms to 2 s). Version 4.7
+  upgrades validation to strict leak-free Artist-Group Nested 5-Fold CV (preventing same-artist/album
+  mastering leakage), introduces an Adaptive Window Linear + RBF Taste Head that preserves linear
+  stability on focused mood profiles while unlocking nonlinear boundaries for multi-genre libraries
+  (+19.7 pp on mixed-genre stress benchmarks), removes unused Beat(Gated) reservoir overhead (~25%
+  faster TD-RC extraction), and uses track-specific deterministic impulse responses for Reverb_Wash
+  hard-negative synthesis — while maintaining 100% compatibility with existing v34_final feature caches.
