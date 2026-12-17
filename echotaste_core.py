@@ -1,5 +1,5 @@
 """
-EchoTaste v4.7 — Core Audio Physics, Adaptive Linear+RBF Orthogonal Late-Fusion (A37+B24), Artist-Group Nested CV & Free Multi-Source Engine (KO / EN / JA / ZH)
+EchoTaste v4.7 — Core Audio Physics, Deadzone-Adaptive Orthogonal Late-Fusion (A37+B24), Artist-Group Nested CV & Free Multi-Source Engine (KO / EN / JA / ZH)
 - Cache-compatible with v3.4 (v34_final / disc30_3pt_v34)
 - Improvements in v3.5:
   1) Globally optimal distinct PCA axis pairing (X and Y axes NEVER duplicate the same DNA trait)
@@ -40,7 +40,6 @@ from sklearn.decomposition import PCA
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import roc_auc_score, silhouette_score
 from sklearn.preprocessing import StandardScaler
-from sklearn.svm import SVC
 
 try:
     import pyloudnorm as pyln
@@ -79,6 +78,91 @@ BANDS = [
     ("HighMid", 2500, 6000),
     ("Air", 6000, 16000),
 ]
+
+# ==============================================================================
+# Unified Physical Gate & Calibration Constants (v4.7 Clean Refactor)
+# - Silence/Fade gates unified in relative dB below track median RMS (EBU R128 style)
+# - All excess-distance penalties unified under exp(-k * max(0, d - thresh)^2)
+# - All classifier logit calibrations unified under sigmoid(clip(z / T, -30, 30))
+# ==============================================================================
+PHYSICS_CONFIG: Dict[str, float] = {
+    # Relative dB silence/fade gates (10^(dB/20) reproduces verified v3.4-v4.7 thresholds)
+    "trim_top_db": 42.0,
+    "extract_quiet_mean_db": -16.5,     # ~0.150x track median RMS
+    "extract_quiet_p10_db": -26.0,      # ~0.050x track median RMS
+    "body_active_mean_db": -10.5,       # ~0.299x track median RMS
+    "body_active_p10_db": -22.0,        # ~0.079x track median RMS
+    "body_tailout_rms_db": -1.4,        # ~0.851x track median RMS (sharp tail-out guard)
+    "body_tailout_mod_delta_db": 8.0,   # +8 dB jump in Global_ModDepth_dB at final window
+    # Classifier logit temperature & soft Z-clipping
+    "soft_z_limit": 3.5,
+    "logit_temp_linear": 2.2,           # Conservative T keeps top-end ranking resolution linear
+    # Unified Gaussian excess-decay gates: exp(-decay * max(0, excess - thresh)^2)
+    "corridor_decay": 0.35,
+    "ood_gate_thresh": 1.80,
+    "ood_gate_decay": 0.25,
+    "prox_thresh_discovery": 1.60,
+    "prox_thresh_coach": 1.10,
+    "prox_decay": 0.20,
+    # Fusion weights (Deadzone Adaptive A:B Late-Fusion)
+    "discovery_base_w_A": 0.55,         # Cold-start corridor weight (< 3 contrasts)
+    "fusion_default_w_A": 0.40,         # Default discriminative A:B split (40:60) inside deadzone
+    "fusion_deadzone_pp": 0.08,         # Keep 40:60 fixed unless |AUC_A - AUC_B| >= 8%p
+    "fusion_shift_gain": 1.25,          # Smooth shift beyond deadzone toward dominant engine
+    "fusion_min_w_A": 0.25,
+    "fusion_max_w_A": 0.65,
+    "coach_w_A": 0.60,
+}
+
+
+def rel_db_to_ratio(rel_db: float) -> float:
+    """Convert relative dB threshold (e.g. -10.5 dB) to linear RMS amplitude ratio."""
+    return float(10.0 ** (rel_db / 20.0))
+
+
+def _calibrated_sigmoid(logits: np.ndarray, temp: float = 2.2) -> np.ndarray:
+    """Numerically safe temperature-calibrated logistic probability."""
+    arr = np.asarray(logits, dtype=np.float64) / max(float(temp), 1e-6)
+    return 1.0 / (1.0 + np.exp(-np.clip(arr, -30.0, 30.0)))
+
+
+def _gaussian_excess_gate(dist: Any, thresh: float = 0.0, decay: float = 0.25) -> Any:
+    """Unified physical excess-distance attenuation: exp(-decay * max(0, dist - thresh)^2)."""
+    exc = np.maximum(0.0, np.asarray(dist, dtype=np.float64) - float(thresh))
+    out = np.exp(-float(decay) * (exc ** 2))
+    return float(out) if np.ndim(dist) == 0 else out
+
+
+def compute_deadzone_fusion_weight(
+    auc_a: Optional[float],
+    auc_b: Optional[float],
+    default_w_a: Optional[float] = None,
+    deadzone: Optional[float] = None,
+    gain: Optional[float] = None,
+    min_w_a: Optional[float] = None,
+    max_w_a: Optional[float] = None,
+) -> float:
+    """
+    Deadzone Adaptive Late-Fusion Weight (v4.7):
+      - Stays strictly at `default_w_a` (0.40) when |AUC_A - AUC_B| < deadzone (0.08)
+        so balanced profiles suffer zero weight-estimation variance.
+      - Shifts smoothly within [0.25, 0.65] toward the dominant physical engine when
+        one head clearly outperforms the other by >= 8%p.
+    """
+    w0 = float(PHYSICS_CONFIG["fusion_default_w_A"] if default_w_a is None else default_w_a)
+    dz = float(PHYSICS_CONFIG["fusion_deadzone_pp"] if deadzone is None else deadzone)
+    g = float(PHYSICS_CONFIG["fusion_shift_gain"] if gain is None else gain)
+    lo = float(PHYSICS_CONFIG["fusion_min_w_A"] if min_w_a is None else min_w_a)
+    hi = float(PHYSICS_CONFIG["fusion_max_w_A"] if max_w_a is None else max_w_a)
+    if auc_a is None or auc_b is None:
+        return w0
+    diff = float(auc_a) - float(auc_b)
+    if abs(diff) < dz:
+        return w0
+    excess = abs(diff) - dz
+    shift = g * excess * (1.0 if diff > 0.0 else -1.0)
+    return float(np.clip(w0 + shift, lo, hi))
+
 
 METRIC_FLOOR_SCALE = {
     "_CLR_dB": 1.5,
@@ -138,10 +222,28 @@ JUNK_PATTERN = re.compile(
 )
 
 TRACK_PREFIX_RE = re.compile(r"^\s*(?:\d{1,2}[-.]\d{1,2}|\d{1,3})\s*[-._)]\s*")
+SIDE_PREFIX_RE = re.compile(
+    r"^\s*(?:(?:cd|disc|disk)\s*\d+\s*[-._)]?\s*)?"
+    r"(?:(?:\d{1,2}[-.]\d{1,2}|\d{1,3})\s*[-._)]\s*)?"
+    r"(?:[A-Ha-h]\d{1,2}\s*[-._)]\s*)?",
+    re.IGNORECASE,
+)
 BRACKET_ARTIST_RE = re.compile(r"^\s*\[([^\]]+)\]\s*(.+)$")
 YEAR_FOLDER_RE = re.compile(r"^(?:19|20)\d{2}\b")
 VERSION_SUFFIX_RE = re.compile(
-    r"\s*[\(\[（【](?:[^)\]）】]*(?:remaster|version|ver\.?|edit|mix|mono|stereo|live|demo|bonus|deluxe|acoustic|feat\.?|ft\.?|instrumental|off\s*vocal)[^)\]）】]*)[\)\]）】]",
+    r"\s*[\(\[（【](?:[^)\]）】]*(?:"
+    r"remaster(?:ed)?|version|ver\.?|edit|mix|mono|stereo|live|demo|bonus|deluxe|"
+    r"expanded|anniversary|edition|vinyl|lp|cd\s*\d*|rip|24\s*bit|16\s*bit|flac|mp3|320\s*kbps|"
+    r"shm|sacd|japan|jp|uk|us|acoustic|feat\.?|ft\.?|instrumental|off\s*vocal|original|"
+    r"single|album|reissue|explicit|clean|radio|extended|alt\.?|alternate|session|unplugged|"
+    r"(?:19|20)\d{2}|#[a-z0-9]+"
+    r")[^)\]）】]*)[\)\]）】]",
+    re.IGNORECASE,
+)
+TRAILING_EDITION_RE = re.compile(
+    r"\s+[-–—/]\s+(?:(?:19|20)\d{2}\s+)?"
+    r"(?:remaster(?:ed)?|live|demo|edit|radio\s*edit|vinyl|mono|stereo|bonus\s*track|"
+    r"acoustic|instrumental|single\s*version|album\s*version|deluxe|alt(?:ernate)?).*$",
     re.IGNORECASE,
 )
 NON_ALNUM_RE = re.compile(r"[^a-z0-9가-힣ㄱ-ㅎㅏ-ㅣぁ-んァ-ヶー々一-龯]+")
@@ -156,6 +258,20 @@ def is_cloud_environment() -> bool:
 def clean_track_title(raw_name: str) -> str:
     cleaned = TRACK_PREFIX_RE.sub("", raw_name).strip()
     return cleaned if cleaned else raw_name
+
+
+def clean_canonical_title(raw_title: str) -> str:
+    """Strip track/disc/vinyl-side prefixes and edition suffixes (Vinyl/CD/Deluxe/Remaster)."""
+    s = unicodedata.normalize("NFKC", (raw_title or "").strip())
+    if not s:
+        return ""
+    prev = None
+    while prev != s:
+        prev = s
+        s = SIDE_PREFIX_RE.sub("", s).strip()
+        s = VERSION_SUFFIX_RE.sub("", s).strip()
+        s = TRAILING_EDITION_RE.sub("", s).strip()
+    return s or (raw_title or "").strip()
 
 
 def _strip_latin_accents(s: str) -> str:
@@ -181,8 +297,7 @@ def normalize_text_token(s: str) -> str:
     """
     if not s:
         return ""
-    s = unicodedata.normalize("NFKC", s)
-    s = VERSION_SUFFIX_RE.sub("", s).strip().casefold()
+    s = clean_canonical_title(s).casefold()
     s = _strip_latin_accents(s)
     return "".join(ch for ch in s if unicodedata.category(ch)[0] in ("L", "N"))
 
@@ -305,26 +420,6 @@ def compute_track_balanced_weights(y_arr: np.ndarray, g_arr: np.ndarray) -> np.n
     else:
         w[:] = 1.0
     return w.astype(np.float32)
-
-
-def _subsample_track_windows(
-    X: np.ndarray, y: np.ndarray, g: np.ndarray, max_per_track: int = 16
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """
-    Keep at most `max_per_track` evenly-spaced windows per track for RBF-SVM training.
-    Keeps O(N^2) SVM fit under ~80 ms even on 100+ full-length tracks while staying length-balanced.
-    """
-    if len(y) == 0:
-        return X, y, g
-    keep_idx = []
-    for gid in np.unique(g):
-        idxs = np.where(g == gid)[0]
-        if len(idxs) > max_per_track:
-            pick = np.linspace(0, len(idxs) - 1, max_per_track, dtype=int)
-            idxs = idxs[pick]
-        keep_idx.append(idxs)
-    sel = np.concatenate(keep_idx)
-    return X[sel], y[sel], g[sel]
 
 
 # ==============================================================================
@@ -1158,7 +1253,7 @@ def load_audio_stereo(
         y = y[:2]
 
     mid = 0.5 * (y[0] + y[1])
-    _, idx = librosa.effects.trim(mid, top_db=42)
+    _, idx = librosa.effects.trim(mid, top_db=PHYSICS_CONFIG["trim_top_db"])
     if idx[1] - idx[0] > SR * 2:
         y = y[:, idx[0]:idx[1]]
 
@@ -1572,7 +1667,8 @@ def analyze_track_windowed(
         mean_w_rms = float(np.mean(w_rms))
         p10_w_rms = float(np.percentile(w_rms, 10))
         if skip_quiet and len(win_starts) > 1 and (
-            mean_w_rms < 0.15 * track_med_rms or p10_w_rms < 0.05 * track_med_rms
+            mean_w_rms < rel_db_to_ratio(PHYSICS_CONFIG["extract_quiet_mean_db"]) * track_med_rms
+            or p10_w_rms < rel_db_to_ratio(PHYSICS_CONFIG["extract_quiet_p10_db"]) * track_med_rms
         ):
             continue
 
@@ -2337,31 +2433,27 @@ class EchoTasteEngine:
         self.pca_axis_meta: List[Dict] = []
         self.global_corridor: Dict[str, np.ndarray] = {}
 
-        # Orthogonal Late-Fusion Adaptive Linear+RBF Architecture (v4.7):
-        #   - Engine A Taste Head (37-dim): always fits Linear (for X-Ray interpretability) + adaptive WinRBF
+        # Pure-Linear Deadzone-Adaptive Orthogonal Late-Fusion Architecture (v4.7 Clean):
+        #   - Engine A Taste Head (37-dim): Pure L2 Logistic Regression (weak L2 C~2.0, 100% interpretable)
         #   - Engine B Defect Head (288-dim): Ref vs 6 synthetic audio defects -> Demo Mix Coach
-        #   - Engine B Taste Head (288-dim): Linear + adaptive WinRBF selected via Artist-Group Nested 5-Fold CV
+        #   - Engine B Taste Head (288-dim): Pure L2 Logistic Regression (strong L2 C~0.005)
+        #   - Deadzone Adaptive Late-Fusion: stays at 40:60 unless |AUC_A - AUC_B| >= 8%p (shifts [0.25, 0.65])
         #   - IQR Corridors serve as Vibe Type matcher, Mix Coach reference, and Soft OOD Gate (rms_exc > 1.8σ)
         self.scaler_A_taste = StandardScaler()
         self.clf_A_taste: Optional[LogisticRegression] = None
-        self.clf_A_taste_rbf: Optional[SVC] = None
         self.best_C_A: float = 2.0
-        self.best_rbf_A: Tuple[float, Any] = (1.5, "scale")
-        self.taste_rbf_weight_A: float = 0.0
         self.has_A_taste_head: bool = False
         self.A_taste_track_auc: Optional[float] = None
         self.fused_taste_track_auc: Optional[float] = None
+        self.fusion_w_A: float = float(PHYSICS_CONFIG["fusion_default_w_A"])
 
         self.scaler_B = StandardScaler()
         self.clf_B: Optional[LogisticRegression] = None
         self.best_C: float = 0.2
         self.scaler_B_taste = StandardScaler()
         self.clf_B_taste: Optional[LogisticRegression] = None
-        self.clf_B_taste_rbf: Optional[SVC] = None
         self.best_C_taste: float = 0.005
-        self.best_rbf_B: Tuple[float, Any] = (1.5, "scale")
-        self.taste_rbf_weight_B: float = 0.0
-        self.taste_head_mode: str = "linear"  # linear | hybrid | rbf
+        self.taste_head_mode: str = "linear"
         self.has_taste_head: bool = False
         self.ref_B_mean: np.ndarray = np.array([])
         self.ref_B_dist_med: float = 1.0
@@ -2388,8 +2480,9 @@ class EchoTasteEngine:
         below = np.minimum(0.0, A_mat - cor["p25"])
         return (above + below) / cor["scale"]
 
-    def _soft_clip_z(self, Z: np.ndarray, limit: float = 3.5) -> np.ndarray:
-        return limit * np.tanh(Z / limit)
+    def _soft_clip_z(self, Z: np.ndarray, limit: Optional[float] = None) -> np.ndarray:
+        lim = float(PHYSICS_CONFIG["soft_z_limit"] if limit is None else limit)
+        return lim * np.tanh(Z / lim)
 
     def active_body_mask(self, data: Dict[str, np.ndarray]) -> np.ndarray:
         rms = data["rms"]
@@ -2398,11 +2491,11 @@ class EchoTasteEngine:
             return np.ones(n, dtype=bool)
 
         med_rms = float(np.median(rms))
-        mask = rms >= (0.30 * med_rms)
+        mask = rms >= (rel_db_to_ratio(PHYSICS_CONFIG["body_active_mean_db"]) * med_rms)
 
         if "rms_p10" in data and len(data["rms_p10"]) == n:
             rms_p10 = data["rms_p10"]
-            mask = mask & (rms_p10 >= (0.08 * med_rms))
+            mask = mask & (rms_p10 >= (rel_db_to_ratio(PHYSICS_CONFIG["body_active_p10_db"]) * med_rms))
         else:
             if rms[0] < 0.68 * rms[1]:
                 mask[0] = False
@@ -2412,7 +2505,10 @@ class EchoTasteEngine:
         if n >= 5 and mask[-1] and "Global_ModDepth_dB" in self.metric_names:
             gi = self.metric_names.index("Global_ModDepth_dB")
             body_mod = float(np.median(data["A"][1:-1, gi]))
-            if data["A"][-1, gi] > body_mod + 8.0 and rms[-1] < 0.85 * med_rms:
+            if (
+                data["A"][-1, gi] > body_mod + PHYSICS_CONFIG["body_tailout_mod_delta_db"]
+                and rms[-1] < rel_db_to_ratio(PHYSICS_CONFIG["body_tailout_rms_db"]) * med_rms
+            ):
                 mask[-1] = False
 
         if np.sum(mask) < max(3, n // 4):
@@ -2754,20 +2850,17 @@ class EchoTasteEngine:
         self.clf_B = make_logreg(best_C, class_weight=None)
         self.clf_B.fit(X_def_scaled, y_def_all, sample_weight=sw_def_all)
 
-        # --- Head 2 (v4.7 Adaptive Linear+RBF Orthogonal Late-Fusion via Artist-Group Nested 5-Fold CV) ---
+        # --- Head 2 (v4.7 Pure-Linear Deadzone-Adaptive Orthogonal Late-Fusion via Artist-Group Nested CV) ---
         self.has_A_taste_head = False
         self.clf_A_taste = None
-        self.clf_A_taste_rbf = None
-        self.taste_rbf_weight_A = 0.0
         self.A_taste_track_auc = None
         self.has_taste_head = False
         self.clf_B_taste = None
-        self.clf_B_taste_rbf = None
-        self.taste_rbf_weight_B = 0.0
         self.taste_head_mode = "linear"
         self.taste_win_auc = None
         self.taste_track_auc = None
         self.fused_taste_track_auc = None
+        self.fusion_w_A = float(PHYSICS_CONFIG["fusion_default_w_A"])
 
         unique_con_gids = sorted(set(int(g) for g in np.concatenate(con_groups))) if con_groups else []
         if len(unique_con_gids) >= 3 and len(unique_ref_gids) >= 2:
@@ -2780,7 +2873,7 @@ class EchoTasteEngine:
             y_taste_all = np.concatenate([np.ones(len(X_pos), dtype=int), np.zeros(len(X_B_con), dtype=int)])
             g_taste_all = np.concatenate(ref_groups + con_groups)
 
-            # v4.6/v4.7 Artist-Group Stratified Folds: keep all tracks by the same artist in the same fold
+            # Artist-Group Stratified Folds: keep all tracks by the same artist in the same fold
             # so OOF AUC measures true unseen-artist taste generalization instead of album mastering fingerprints.
             def _artist_key_for_gid(g_id: int) -> str:
                 art_raw = str(gid_to_meta.get(g_id, {}).get("artist", "") or "").strip()
@@ -2848,10 +2941,9 @@ class EchoTasteEngine:
                     return None
                 return float(roc_auc_score(cur_y, cur_p))
 
-            def _eval_fixed_model_on_folds(
+            def _eval_linear_on_folds(
                 X_mat: np.ndarray,
-                kind: str,
-                hp: Any,
+                c_val: float,
                 fold_list: List[Set[int]],
                 subset_mask: Optional[np.ndarray] = None,
             ) -> Tuple[np.ndarray, np.ndarray, Optional[float]]:
@@ -2868,48 +2960,23 @@ class EchoTasteEngine:
                     sc.fit(X_mat[tr_idx], sample_weight=sw_tr)
                     X_tr = self._soft_clip_z(sc.transform(X_mat[tr_idx]))
                     X_va = self._soft_clip_z(sc.transform(X_mat[val_idx]))
-                    if kind == "rbf":
-                        Xr_tr, yr_tr, gr_tr = _subsample_track_windows(
-                            X_tr, y_taste_all[tr_idx], g_taste_all[tr_idx], max_per_track=16
-                        )
-                        sw_r = compute_track_balanced_weights(yr_tr, gr_tr)
-                        c_r, gm_r = hp
-                        clf_r = SVC(C=float(c_r), kernel="rbf", gamma=gm_r, class_weight=None, cache_size=200)
-                        clf_r.fit(Xr_tr, yr_tr, sample_weight=sw_r)
-                        logits_va = clf_r.decision_function(X_va)
-                        oof_p[val_idx] = 1.0 / (1.0 + np.exp(-np.clip(logits_va, -30.0, 30.0)))
-                    else:
-                        clf_t = make_logreg(float(hp), class_weight=None)
-                        clf_t.fit(X_tr, y_taste_all[tr_idx], sample_weight=sw_tr)
-                        logits_va = clf_t.decision_function(X_va)
-                        oof_p[val_idx] = 1.0 / (1.0 + np.exp(-np.clip(logits_va / 2.2, -30.0, 30.0)))
+                    clf_t = make_logreg(float(c_val), class_weight=None)
+                    clf_t.fit(X_tr, y_taste_all[tr_idx], sample_weight=sw_tr)
+                    logits_va = clf_t.decision_function(X_va)
+                    oof_p[val_idx] = _calibrated_sigmoid(logits_va, PHYSICS_CONFIG["logit_temp_linear"])
                     oof_m[val_idx] = True
                 return oof_p, oof_m, _track_auc_from_oof(oof_p, oof_m)
 
-            # Adaptive Linear + WinRBF Nested CV (requires >= +2.5pp inner gain to switch from Linear to RBF/Hybrid)
-            RBF_GRID: List[Tuple[float, Any]] = [
-                (0.5, "scale"),
-                (1.5, "scale"),
-                (1.5, 0.015),
-                (3.0, "scale"),
-            ]
-            RBF_PARSIMONY_MARGIN = 0.025
-            allow_rbf_cv = (len(unique_ref_gids) >= 5 and len(unique_con_gids) >= 5 and len(folds_t) >= 3)
-
-            def _cv_fit_adaptive_taste_head(
+            def _cv_fit_linear_taste_head(
                 X_mat: np.ndarray,
                 c_grid_local: List[float],
                 default_c: float,
-                cached_rbf: Optional[Tuple[float, Any]] = None,
-                cached_w_rbf: Optional[float] = None,
-            ) -> Tuple[float, Tuple[float, Any], float, Optional[float], Optional[float], Dict[int, float], Dict[int, int]]:
+            ) -> Tuple[float, Optional[float], Optional[float], Dict[int, float], Dict[int, int]]:
                 chosen_c = default_c
-                chosen_rbf: Tuple[float, Any] = cached_rbf if cached_rbf is not None else (1.5, "scale")
-                chosen_w_rbf: float = float(cached_w_rbf) if (fast_refit and cached_w_rbf is not None) else 0.0
                 best_trk_p: Dict[int, float] = {}
                 best_trk_y: Dict[int, int] = {}
                 if not folds_t:
-                    return chosen_c, chosen_rbf, chosen_w_rbf, None, None, best_trk_p, best_trk_y
+                    return chosen_c, None, None, best_trk_p, best_trk_y
 
                 # Fast path during interactive 👍/👎 clicks (fast_refit=True) OR very small datasets (< 3 outer folds)
                 if len(c_grid_local) == 1 or len(folds_t) < 3:
@@ -2917,35 +2984,25 @@ class EchoTasteEngine:
                     best_p_arr = np.zeros(len(y_taste_all), dtype=np.float32)
                     best_m_arr = np.zeros(len(y_taste_all), dtype=bool)
                     for c_val in c_grid_local:
-                        oof_p, oof_m, trk_auc = _eval_fixed_model_on_folds(X_mat, "logreg", c_val, folds_t)
+                        oof_p, oof_m, trk_auc = _eval_linear_on_folds(X_mat, c_val, folds_t)
                         if trk_auc is not None and trk_auc > best_auc:
                             best_auc = trk_auc
                             chosen_c = c_val
                             best_p_arr = oof_p
                             best_m_arr = oof_m
-                    if chosen_w_rbf > 0.0 and allow_rbf_cv:
-                        rbf_p, rbf_m, _ = _eval_fixed_model_on_folds(X_mat, "rbf", chosen_rbf, folds_t)
-                        both_m = best_m_arr & rbf_m
-                        if np.any(both_m):
-                            best_p_arr = (1.0 - chosen_w_rbf) * best_p_arr + chosen_w_rbf * rbf_p
-                            best_m_arr = both_m
-                            best_auc = _track_auc_from_oof(best_p_arr, best_m_arr) or best_auc
                     if not np.any(best_m_arr) or len(set(y_taste_all[best_m_arr])) < 2:
-                        return chosen_c, chosen_rbf, chosen_w_rbf, None, None, best_trk_p, best_trk_y
+                        return chosen_c, None, None, best_trk_p, best_trk_y
                     win_auc = float(roc_auc_score(y_taste_all[best_m_arr], best_p_arr[best_m_arr]))
                     for g_id in sorted(set(int(x) for x in g_taste_all[best_m_arr])):
                         gm = best_m_arr & (g_taste_all == g_id)
                         best_trk_y[g_id] = int(y_taste_all[gm][0])
                         best_trk_p[g_id] = float(np.mean(best_p_arr[gm]))
-                    return chosen_c, chosen_rbf, chosen_w_rbf, win_auc, (best_auc if best_auc >= 0.0 else None), best_trk_p, best_trk_y
+                    return chosen_c, win_auc, (best_auc if best_auc >= 0.0 else None), best_trk_p, best_trk_y
 
-                # True Leak-Free Nested Artist-Group 5-Fold CV (v4.7):
-                # Select C, RBF (C, gamma), and adaptive blend weight w_rbf STRICTLY inside inner folds!
+                # True Leak-Free Nested Artist-Group 5-Fold CV: select L2 C strictly inside inner folds
                 nested_oof_p = np.zeros(len(y_taste_all), dtype=np.float32)
                 nested_oof_m = np.zeros(len(y_taste_all), dtype=bool)
                 selected_cs: List[float] = []
-                selected_rbfs: List[Tuple[float, Any]] = []
-                selected_ws: List[float] = []
 
                 for outer_i, outer_gids in enumerate(folds_t):
                     val_idx = np.isin(g_taste_all, list(outer_gids))
@@ -2954,87 +3011,33 @@ class EchoTasteEngine:
                         continue
                     inner_folds = [f for j, f in enumerate(folds_t) if j != outer_i]
 
-                    # 1) Tune Linear C on inner folds
                     inner_best_c = default_c
-                    inner_best_lin_auc = -1.0
-                    in_lin_p = np.zeros(len(y_taste_all), dtype=np.float32)
-                    in_lin_m = np.zeros(len(y_taste_all), dtype=bool)
+                    inner_best_auc = -1.0
                     for c_val in c_grid_local:
-                        ip, im, iauc = _eval_fixed_model_on_folds(X_mat, "logreg", c_val, inner_folds, subset_mask=tr_idx)
-                        if iauc is not None and iauc > inner_best_lin_auc:
-                            inner_best_lin_auc = iauc
+                        _, _, iauc = _eval_linear_on_folds(X_mat, c_val, inner_folds, subset_mask=tr_idx)
+                        if iauc is not None and iauc > inner_best_auc:
+                            inner_best_auc = iauc
                             inner_best_c = c_val
-                            in_lin_p, in_lin_m = ip, im
                     selected_cs.append(inner_best_c)
 
-                    # 2) Tune WinRBF on inner folds & decide adaptive weight w_rbf in {0.0, 0.5, 1.0}
-                    fold_w_rbf = 0.0
-                    inner_best_rbf = chosen_rbf
-                    if allow_rbf_cv:
-                        inner_best_rbf_auc = -1.0
-                        in_rbf_p = np.zeros(len(y_taste_all), dtype=np.float32)
-                        in_rbf_m = np.zeros(len(y_taste_all), dtype=bool)
-                        for r_hp in RBF_GRID:
-                            rp, rm, rauc = _eval_fixed_model_on_folds(X_mat, "rbf", r_hp, inner_folds, subset_mask=tr_idx)
-                            if rauc is not None and rauc > inner_best_rbf_auc:
-                                inner_best_rbf_auc = rauc
-                                inner_best_rbf = r_hp
-                                in_rbf_p, in_rbf_m = rp, rm
-                        selected_rbfs.append(inner_best_rbf)
-
-                        both_in = in_lin_m & in_rbf_m
-                        if np.any(both_in) and inner_best_lin_auc >= 0.0:
-                            blend_auc = _track_auc_from_oof(0.5 * in_lin_p + 0.5 * in_rbf_p, both_in) or -1.0
-                            best_nonlin_w, best_nonlin_auc = (
-                                (1.0, inner_best_rbf_auc) if inner_best_rbf_auc >= blend_auc else (0.5, blend_auc)
-                            )
-                            if best_nonlin_auc >= inner_best_lin_auc + RBF_PARSIMONY_MARGIN:
-                                fold_w_rbf = best_nonlin_w
-                    selected_ws.append(fold_w_rbf)
-
-                    # 3) Fit selected model(s) on tr_idx and evaluate on held-out outer artist fold
                     sw_tr = compute_track_balanced_weights(y_taste_all[tr_idx], g_taste_all[tr_idx])
                     sc = StandardScaler()
                     sc.fit(X_mat[tr_idx], sample_weight=sw_tr)
                     X_tr = self._soft_clip_z(sc.transform(X_mat[tr_idx]))
                     X_va = self._soft_clip_z(sc.transform(X_mat[val_idx]))
-
                     clf_t = make_logreg(inner_best_c, class_weight=None)
                     clf_t.fit(X_tr, y_taste_all[tr_idx], sample_weight=sw_tr)
-                    p_lin_va = 1.0 / (1.0 + np.exp(-np.clip(clf_t.decision_function(X_va) / 2.2, -30.0, 30.0)))
-
-                    if fold_w_rbf > 0.0:
-                        Xr_tr, yr_tr, gr_tr = _subsample_track_windows(
-                            X_tr, y_taste_all[tr_idx], g_taste_all[tr_idx], max_per_track=16
-                        )
-                        sw_r = compute_track_balanced_weights(yr_tr, gr_tr)
-                        c_r, gm_r = inner_best_rbf
-                        clf_r = SVC(C=float(c_r), kernel="rbf", gamma=gm_r, class_weight=None, cache_size=200)
-                        clf_r.fit(Xr_tr, yr_tr, sample_weight=sw_r)
-                        p_rbf_va = 1.0 / (1.0 + np.exp(-np.clip(clf_r.decision_function(X_va), -30.0, 30.0)))
-                        nested_oof_p[val_idx] = (1.0 - fold_w_rbf) * p_lin_va + fold_w_rbf * p_rbf_va
-                    else:
-                        nested_oof_p[val_idx] = p_lin_va
+                    nested_oof_p[val_idx] = _calibrated_sigmoid(
+                        clf_t.decision_function(X_va), PHYSICS_CONFIG["logit_temp_linear"]
+                    )
                     nested_oof_m[val_idx] = True
 
                 if selected_cs:
                     s_sorted = sorted(selected_cs)
                     chosen_c = float(s_sorted[len(s_sorted) // 2])
-                if selected_rbfs:
-                    # Pick most frequent inner-selected RBF hyperparameter pair
-                    chosen_rbf = max(set(selected_rbfs), key=selected_rbfs.count)
-                if selected_ws:
-                    # Adopt RBF/Hybrid for production only if the majority of outer folds benefited
-                    mean_w = float(np.mean(selected_ws))
-                    if mean_w >= 0.70:
-                        chosen_w_rbf = 1.0
-                    elif mean_w >= 0.30:
-                        chosen_w_rbf = 0.5
-                    else:
-                        chosen_w_rbf = 0.0
 
                 if not np.any(nested_oof_m) or len(set(y_taste_all[nested_oof_m])) < 2:
-                    return chosen_c, chosen_rbf, chosen_w_rbf, None, None, best_trk_p, best_trk_y
+                    return chosen_c, None, None, best_trk_p, best_trk_y
 
                 win_auc = float(roc_auc_score(y_taste_all[nested_oof_m], nested_oof_p[nested_oof_m]))
                 for g_id in sorted(set(int(x) for x in g_taste_all[nested_oof_m])):
@@ -3044,69 +3047,64 @@ class EchoTasteEngine:
                 y_vals = [best_trk_y[g] for g in best_trk_y]
                 p_vals = [best_trk_p[g] for g in best_trk_y]
                 trk_auc = float(roc_auc_score(y_vals, p_vals)) if len(set(y_vals)) >= 2 else None
-                return chosen_c, chosen_rbf, chosen_w_rbf, win_auc, trk_auc, best_trk_p, best_trk_y
+                return chosen_c, win_auc, trk_auc, best_trk_p, best_trk_y
 
             sw_taste_all = compute_track_balanced_weights(y_taste_all, g_taste_all)
 
-            # 2a) Engine A Discriminative Taste Head (37-dim, Linear always fitted for X-Ray + adaptive WinRBF)
+            # 2a) Engine A Discriminative Taste Head (37-dim Pure Linear, weak L2 C~2.0)
             best_C_A = float(prev_best_C_A) if (fast_refit and prev_best_C_A is not None) else 2.0
             c_grid_A = [best_C_A] if (fast_refit and prev_best_C_A is not None) else [0.05, 0.2, 1.0, 2.0, 5.0]
-            best_C_A, best_rbf_A, w_rbf_A, _, a_trk_auc, trk_p_A, trk_y_A = _cv_fit_adaptive_taste_head(
-                X_A_taste_all, c_grid_A, best_C_A, cached_rbf=prev_rbf_A, cached_w_rbf=prev_w_rbf_A
-            )
+            best_C_A, _, a_trk_auc, trk_p_A, trk_y_A = _cv_fit_linear_taste_head(X_A_taste_all, c_grid_A, best_C_A)
             self.best_C_A = best_C_A
-            self.best_rbf_A = best_rbf_A
-            self.taste_rbf_weight_A = w_rbf_A
             self.A_taste_track_auc = a_trk_auc
             self.scaler_A_taste.fit(X_A_taste_all, sample_weight=sw_taste_all)
             X_A_scaled = self._soft_clip_z(self.scaler_A_taste.transform(X_A_taste_all))
             self.clf_A_taste = make_logreg(best_C_A, class_weight=None)
             self.clf_A_taste.fit(X_A_scaled, y_taste_all, sample_weight=sw_taste_all)
-            if w_rbf_A > 0.0:
-                Xa_r, ya_r, ga_r = _subsample_track_windows(X_A_scaled, y_taste_all, g_taste_all, max_per_track=16)
-                sw_ar = compute_track_balanced_weights(ya_r, ga_r)
-                self.clf_A_taste_rbf = SVC(C=float(best_rbf_A[0]), kernel="rbf", gamma=best_rbf_A[1], class_weight=None, cache_size=200)
-                self.clf_A_taste_rbf.fit(Xa_r, ya_r, sample_weight=sw_ar)
             self.has_A_taste_head = True
 
-            # 2b) Engine B Discriminative Taste Head (288-dim, Linear + adaptive WinRBF)
+            # 2b) Engine B Discriminative Taste Head (288-dim Pure Linear, strong L2 C~0.005)
             best_C_t = float(prev_best_C_taste) if (fast_refit and prev_best_C_taste is not None) else 0.005
             c_grid_t = [best_C_t] if (fast_refit and prev_best_C_taste is not None) else [0.005, 0.02, 0.1, 0.5, 2.0]
-            best_C_t, best_rbf_B, w_rbf_B, b_win_auc, b_trk_auc, trk_p_B, trk_y_B = _cv_fit_adaptive_taste_head(
-                X_taste_all, c_grid_t, best_C_t, cached_rbf=prev_rbf_B, cached_w_rbf=prev_w_rbf_B
-            )
+            best_C_t, b_win_auc, b_trk_auc, trk_p_B, trk_y_B = _cv_fit_linear_taste_head(X_taste_all, c_grid_t, best_C_t)
             self.best_C_taste = best_C_t
-            self.best_rbf_B = best_rbf_B
-            self.taste_rbf_weight_B = w_rbf_B
             self.taste_win_auc = b_win_auc
             self.taste_track_auc = b_trk_auc
             self.scaler_B_taste.fit(X_taste_all, sample_weight=sw_taste_all)
             X_taste_scaled = self._soft_clip_z(self.scaler_B_taste.transform(X_taste_all))
             self.clf_B_taste = make_logreg(best_C_t, class_weight=None)
             self.clf_B_taste.fit(X_taste_scaled, y_taste_all, sample_weight=sw_taste_all)
-            if w_rbf_B > 0.0:
-                Xb_r, yb_r, gb_r = _subsample_track_windows(X_taste_scaled, y_taste_all, g_taste_all, max_per_track=16)
-                sw_br = compute_track_balanced_weights(yb_r, gb_r)
-                self.clf_B_taste_rbf = SVC(C=float(best_rbf_B[0]), kernel="rbf", gamma=best_rbf_B[1], class_weight=None, cache_size=200)
-                self.clf_B_taste_rbf.fit(Xb_r, yb_r, sample_weight=sw_br)
             self.has_taste_head = True
 
-            if w_rbf_A == 0.0 and w_rbf_B == 0.0:
-                self.taste_head_mode = "linear"
-            elif w_rbf_A >= 0.99 and w_rbf_B >= 0.99:
-                self.taste_head_mode = "rbf"
-            else:
-                self.taste_head_mode = "hybrid"
-
-            # 2c) Leak-Free Fused Orthogonal Late-Fusion Track AUC (0.40*A37 + 0.60*B24) + OOF X-Ray table
+            # 2c) Leak-Free Deadzone Adaptive Late-Fusion Track AUC + OOF X-Ray table
+            self.fusion_w_A = compute_deadzone_fusion_weight(self.A_taste_track_auc, self.taste_track_auc)
             shared_gids = sorted(set(trk_p_A.keys()) & set(trk_p_B.keys()))
             if shared_gids:
                 fy = [trk_y_B[g] for g in shared_gids]
-                fp = [0.40 * trk_p_A[g] + 0.60 * trk_p_B[g] for g in shared_gids]
+                oof_fused_map: Dict[int, float] = {}
+                if len(folds_t) >= 2:
+                    for fold_gids in folds_t:
+                        va_gs = [g for g in shared_gids if g in fold_gids]
+                        tr_gs = [g for g in shared_gids if g not in fold_gids]
+                        if not va_gs:
+                            continue
+                        tr_y = [trk_y_B[g] for g in tr_gs]
+                        if len(tr_gs) >= 4 and len(set(tr_y)) >= 2:
+                            auc_a_tr = float(roc_auc_score(tr_y, [trk_p_A[g] for g in tr_gs]))
+                            auc_b_tr = float(roc_auc_score(tr_y, [trk_p_B[g] for g in tr_gs]))
+                            w_f = compute_deadzone_fusion_weight(auc_a_tr, auc_b_tr)
+                        else:
+                            w_f = float(PHYSICS_CONFIG["fusion_default_w_A"])
+                        for g in va_gs:
+                            oof_fused_map[g] = w_f * float(trk_p_A[g]) + (1.0 - w_f) * float(trk_p_B[g])
+                fp = [
+                    oof_fused_map.get(g, self.fusion_w_A * float(trk_p_A[g]) + (1.0 - self.fusion_w_A) * float(trk_p_B[g]))
+                    for g in shared_gids
+                ]
                 if len(set(fy)) >= 2:
                     self.fused_taste_track_auc = float(roc_auc_score(fy, fp))
                 oof_rows = []
-                for g_id in shared_gids:
+                for g_id, p_f_g in zip(shared_gids, fp):
                     meta_g = gid_to_meta.get(g_id, {"id": str(g_id), "name": str(g_id), "role": "ref" if trk_y_B[g_id] == 1 else "contrast", "source": "unknown", "bucket": ""})
                     p_a_g = float(trk_p_A[g_id])
                     p_b_g = float(trk_p_B[g_id])
@@ -3114,7 +3112,7 @@ class EchoTasteEngine:
                         **meta_g,
                         "oof_A": round(p_a_g * 100.0, 1),
                         "oof_B": round(p_b_g * 100.0, 1),
-                        "oof_fused": round((0.40 * p_a_g + 0.60 * p_b_g) * 100.0, 1),
+                        "oof_fused": round(float(p_f_g) * 100.0, 1),
                     })
                 self.oof_track_scores = oof_rows
 
@@ -3397,31 +3395,19 @@ class EchoTasteEngine:
     def _predict_A_taste_prob(self, A_mat: np.ndarray) -> np.ndarray:
         A_sc = self._soft_clip_z(self.scaler_A_taste.transform(A_mat))
         logits_lin = self.clf_A_taste.decision_function(A_sc)
-        p_lin = 1.0 / (1.0 + np.exp(-np.clip(logits_lin / 2.2, -30.0, 30.0)))
-        w_r = float(getattr(self, "taste_rbf_weight_A", 0.0))
-        if w_r > 0.0 and self.clf_A_taste_rbf is not None:
-            logits_r = self.clf_A_taste_rbf.decision_function(A_sc)
-            p_rbf = 1.0 / (1.0 + np.exp(-np.clip(logits_r, -30.0, 30.0)))
-            return (1.0 - w_r) * p_lin + w_r * p_rbf
-        return p_lin
+        return _calibrated_sigmoid(logits_lin, PHYSICS_CONFIG["logit_temp_linear"])
 
     def _predict_B_taste_prob(self, B_phys: np.ndarray) -> np.ndarray:
         B_t_sc = self._soft_clip_z(self.scaler_B_taste.transform(B_phys))
         logits_lin = self.clf_B_taste.decision_function(B_t_sc)
-        p_lin = 1.0 / (1.0 + np.exp(-np.clip(logits_lin / 2.2, -30.0, 30.0)))
-        w_r = float(getattr(self, "taste_rbf_weight_B", 0.0))
-        if w_r > 0.0 and self.clf_B_taste_rbf is not None:
-            logits_r = self.clf_B_taste_rbf.decision_function(B_t_sc)
-            p_rbf = 1.0 / (1.0 + np.exp(-np.clip(logits_r, -30.0, 30.0)))
-            return (1.0 - w_r) * p_lin + w_r * p_rbf
-        return p_lin
+        return _calibrated_sigmoid(logits_lin, PHYSICS_CONFIG["logit_temp_linear"])
 
     def _engine_b_window_scores(
         self, B_phys: np.ndarray, arch: Dict, mode: str = "discovery"
     ) -> Tuple[np.ndarray, np.ndarray]:
         B_scaled = self._soft_clip_z(self.scaler_B.transform(B_phys))
         logits_def = self.clf_B.decision_function(B_scaled)
-        prob_def = 1.0 / (1.0 + np.exp(-logits_def / 2.2))
+        prob_def = _calibrated_sigmoid(logits_def, PHYSICS_CONFIG["logit_temp_linear"])
 
         if self.has_taste_head and self.clf_B_taste is not None:
             prob_taste = self._predict_B_taste_prob(B_phys)
@@ -3441,8 +3427,8 @@ class EchoTasteEngine:
         a_med = arch.get("B_dist_med", self.ref_B_dist_med)
 
         dists = np.sqrt(np.mean(((B_scaled - a_center) / a_std) ** 2, axis=1))
-        prox_thresh = 1.60 if mode == "discovery" else 1.10
-        prox_factor = np.exp(-0.20 * np.maximum(0.0, (dists / a_med) - prox_thresh) ** 2)
+        prox_thresh = PHYSICS_CONFIG["prox_thresh_discovery"] if mode == "discovery" else PHYSICS_CONFIG["prox_thresh_coach"]
+        prox_factor = _gaussian_excess_gate(dists / a_med, thresh=prox_thresh, decay=PHYSICS_CONFIG["prox_decay"])
         return (100.0 * disc_prob * prox_factor), B_scaled
 
     def score_candidate(
@@ -3475,7 +3461,7 @@ class EchoTasteEngine:
         for arch in self.archetypes:
             exc = self._corridor_excess(A_act, arch["corridor"])
             rms_exc = np.sqrt(np.mean(exc ** 2, axis=1))
-            sc_a = float(np.mean(100.0 * np.exp(-0.35 * (rms_exc ** 2))))
+            sc_a = float(np.mean(100.0 * _gaussian_excess_gate(rms_exc, thresh=0.0, decay=PHYSICS_CONFIG["corridor_decay"])))
             mean_rms = float(np.mean(rms_exc))
             arch_breakdown[arch["id"]] = round(sc_a, 1)
             if arch in candidates:
@@ -3492,20 +3478,23 @@ class EchoTasteEngine:
         if self.has_A_taste_head and self.clf_A_taste is not None and self.has_taste_head:
             n_con = len(self.contrast_tracks)
             conf = float(np.clip((n_con - 1) / 7.0, 0.35, 1.0))
-            ood_gate = float(np.exp(-0.25 * max(0.0, best_rms_exc - 1.80) ** 2))
+            ood_gate = float(_gaussian_excess_gate(best_rms_exc, thresh=PHYSICS_CONFIG["ood_gate_thresh"], decay=PHYSICS_CONFIG["ood_gate_decay"]))
 
             prob_A = float(np.mean(self._predict_A_taste_prob(A_act)))
             score_A_disc = 100.0 * prob_A * ood_gate
 
             best_score_A = (1.0 - conf) * best_score_A_cor + conf * score_A_disc
             score_B = score_B_raw * ((1.0 - conf) + conf * ood_gate)
-            w_A = 0.55 - 0.15 * conf  # Smoothly shifts 0.55/0.45 -> 0.40/0.60 as contrasts grow
+            w_cold = PHYSICS_CONFIG["discovery_base_w_A"]
+            w_target = float(getattr(self, "fusion_w_A", PHYSICS_CONFIG["fusion_default_w_A"]))
+            w_A = w_cold * (1.0 - conf) + w_target * conf  # Ramps 0.55 -> deadzone-adaptive w_A (default 0.40)
             w_B = 1.0 - w_A
             total_score = w_A * best_score_A + w_B * score_B
         else:
             best_score_A = best_score_A_cor
             score_B = score_B_raw
-            total_score = 0.55 * best_score_A + 0.45 * score_B
+            w0 = PHYSICS_CONFIG["discovery_base_w_A"]
+            total_score = w0 * best_score_A + (1.0 - w0) * score_B
 
         med_exc = self._corridor_excess(med_A[None, :], best_arch["corridor"])[0]
         worst_i = int(np.argmax(np.abs(med_exc)))
@@ -3611,7 +3600,7 @@ class EchoTasteEngine:
         for arch in self.archetypes:
             exc_a = self._corridor_excess(A_demo[active_mask], arch["corridor"])
             rms_exc = np.sqrt(np.mean(exc_a ** 2, axis=1))
-            sc_a = float(np.mean(100.0 * np.exp(-0.35 * (rms_exc ** 2))))
+            sc_a = float(np.mean(100.0 * _gaussian_excess_gate(rms_exc, thresh=0.0, decay=PHYSICS_CONFIG["corridor_decay"])))
             arch_scores.append((sc_a, arch))
         arch_scores.sort(key=lambda x: x[0], reverse=True)
 
@@ -3624,10 +3613,11 @@ class EchoTasteEngine:
         target_cor = best_arch["corridor"]
         excess_all = self._corridor_excess(A_demo, target_cor)
         rms_exc_all = np.sqrt(np.mean(excess_all ** 2, axis=1))
-        scores_A = 100.0 * np.exp(-0.35 * (rms_exc_all ** 2))
+        scores_A = 100.0 * _gaussian_excess_gate(rms_exc_all, thresh=0.0, decay=PHYSICS_CONFIG["corridor_decay"])
 
         scores_B, B_scaled = self._engine_b_window_scores(B_phys, best_arch, mode="coach")
-        scores_total = 0.60 * scores_A + 0.40 * scores_B
+        wc = PHYSICS_CONFIG["coach_w_A"]
+        scores_total = wc * scores_A + (1.0 - wc) * scores_B
 
         med_excess = self._corridor_excess(demo_med_A[None, :], target_cor)[0]
         dev_list = []

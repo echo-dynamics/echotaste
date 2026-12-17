@@ -144,9 +144,9 @@ I18N: Dict[str, Dict[str, str]] = {
         "help_con": "내 취향과 미묘하게 다르거나 덜 손이 가는 비교 곡 수입니다. 사운드 결은 비슷한데 덜 끌리는 곡을 10곡 이상 넣어주면 추천 경계면이 훨씬 날카로워집니다.",
         "help_vibes": "장르 태그 없이 순수 소리 특징(질감·공간·리듬·음색·화성 움직임)만으로 내 취향 곡들을 자동 분류한 묶음 수입니다.",
         "help_fit": (
-            "v4.7 적응형 Linear+RBF 직교 후기 융합 + 아티스트 그룹 중첩 5-Fold CV로 실시간 검증됩니다! "
-            "비교군(👎)이 3곡 이상 쌓이면 **Engine A (37지표)**와 **Engine B (288차원 시간 동역학)**가 아티스트/앨범 누수 없이 독립 학습된 뒤 융합(40:60)되며, "
-            "복합·다장르 취향에서는 비선형 RBF 경계가 자동 활성화됩니다. 자작곡 코치는 별도의 **열화 감지 헤드**와 코리더를 유지합니다."
+            "v4.7 순수 선형 + Deadzone 적응형 직교 후기 융합 + 아티스트 그룹 중첩 5-Fold CV로 실시간 검증됩니다! "
+            "비교군(👎)이 3곡 이상 쌓이면 **Engine A (37지표)**와 **Engine B (288차원 시간 동역학)**가 아티스트/앨범 누수 없이 독립 학습되며, "
+            "기본 40:60에서 두 엔진 격차가 8%p 이상 벌어질 때만 우세한 물리 축 쪽(25:75~65:35)으로 비중을 자동 조절합니다. 자작곡 코치는 별도의 **열화 감지 헤드**와 코리더를 유지합니다."
         ),
         "dual_head_active": "🎯 융합 {fused} (A {a_auc} + B {b_auc}) · 🎛️ 열화 {defect}",
         "dual_head_warmup": "🎛️ 열화 헤드 {defect} (👎 3곡↑ 시 취향 전용 헤드 자동 활성)",
@@ -413,9 +413,9 @@ I18N: Dict[str, Dict[str, str]] = {
         "help_con": "Tracks that don't quite click for you. Adding 10+ 'close-but-not-quite' tracks sharpens your taste boundary dramatically.",
         "help_vibes": "Number of distinct sound clusters automatically discovered from pure audio physics — no genre tags used.",
         "help_fit": (
-            "Evaluated live via Artist-Group Nested 5-Fold CV (v4.7 Adaptive Linear+RBF Late-Fusion)! "
-            "With 3+ Contrast (👎) tracks, **Engine A (37 metrics)** and **Engine B (288-dim temporal dynamics)** train leak-free across unseen artists and fuse (40:60), "
-            "automatically activating nonlinear RBF boundaries for multi-mood libraries. Demo Mix Coach retains its dedicated **Defect Head** and IQR corridors."
+            "Evaluated live via Artist-Group Nested 5-Fold CV (v4.7 Pure-Linear + Deadzone-Adaptive Late-Fusion)! "
+            "With 3+ Contrast (👎) tracks, **Engine A (37 metrics)** and **Engine B (288-dim temporal dynamics)** train leak-free across unseen artists, "
+            "staying at 40:60 by default and automatically shifting within 25:75–65:35 only when one engine leads by ≥ 8 pp. Demo Mix Coach retains its dedicated **Defect Head** and IQR corridors."
         ),
         "dual_head_active": "🎯 Fused {fused} (A {a_auc} + B {b_auc}) · 🎛️ Defect {defect}",
         "dual_head_warmup": "🎛️ Defect Head {defect} (3+ 👎 tracks activates Taste Head)",
@@ -682,9 +682,9 @@ I18N: Dict[str, Dict[str, str]] = {
         "help_con": "好みに少し合わない比較曲数です。音の雰囲気は近いのにピンと来ない曲を10曲以上入れると、好みの境界線がぐっと鋭くなります。",
         "help_vibes": "ジャンルタグを使わず、純粋な音の物理特徴（質感・空間・リズム・明るさ・和声の動き）だけで自動分類されたタイプ数です。",
         "help_fit": (
-            "v4.7 適応型 Linear+RBF 後期融合＋アーティスト単位ネスト5-Fold CVでリアルタイム検証されます！ "
-            "比較曲（👎）が3曲以上で **Engine A（37指標）**と **Engine B（288次元時間動態）**を未知アーティスト基準で学習・融合（40:60）し、"
-            "多ジャンル混在ライブラリでは非線形RBF境界を自動で有効化します。自作曲コーチは専用の**劣化検知ヘッド**とコリドーを維持します。"
+            "v4.7 純粋線形＋Deadzone適応型後期融合＋アーティスト単位ネスト5-Fold CVでリアルタイム検証されます！ "
+            "比較曲（👎）が3曲以上で **Engine A（37指標）**と **Engine B（288次元時間動態）**を未知アーティスト基準で独立学習し、"
+            "基本40:60から両者の精度差が8%p以上開いた場合のみ優勢側（25:75〜65:35）へ自動調整します。自作曲コーチは専用の**劣化検知ヘッド**とコリドーを維持します。"
         ),
         "dual_head_active": "🎯 融合 {fused} (A {a_auc} + B {b_auc}) · 🎛️ 劣化 {defect}",
         "dual_head_warmup": "🎛️ 劣化ヘッド {defect}（👎 3曲以上で好み専用ヘッド自動有効）",
@@ -951,9 +951,9 @@ I18N: Dict[str, Dict[str, str]] = {
         "help_con": "与你偏好微妙不同或不太想循环的对比曲目数。加入 10 首以上“听感接近但差点意思”的歌，能让推荐边界明显更锋利。",
         "help_vibes": "不使用任何流派标签，完全依据纯声音物理特征（质感、空间、节奏、音色、和声变化）自动聚类的风格分组数。",
         "help_fit": (
-            "采用 v4.7 自适应 Linear+RBF 后期融合 + 按音乐人分组的嵌套 5-Fold CV 实时评估！ "
-            "当对比排除（👎）满 3 首时，**Engine A（37 维）**与 **Engine B（288 维时间动态）**以杜绝同歌手泄露的方式独立训练并按 40:60 融合，"
-            "在多风格混合曲库中自动启用非线性 RBF 边界。原创教练继续保留专属**劣化头**与 IQR 区间。"
+            "采用 v4.7 纯线性 + Deadzone 自适应后期融合 + 按音乐人分组的嵌套 5-Fold CV 实时评估！ "
+            "当对比排除（👎）满 3 首时，**Engine A（37 维）**与 **Engine B（288 维时间动态）**以杜绝同歌手泄露的方式独立训练，"
+            "默认保持 40:60，仅当两引擎差距 ≥ 8%p 时自动向优势侧（25:75–65:35）平滑调节。原创教练继续保留专属**劣化头**与 IQR 区间。"
         ),
         "dual_head_active": "🎯 融合 {fused} (A {a_auc} + B {b_auc}) · 🎛️ 劣化 {defect}",
         "dual_head_warmup": "🎛️ 劣化头 {defect}（👎 满 3 首自动启用偏好专用头）",
@@ -1521,10 +1521,6 @@ def get_or_load_engine(force_reload: bool = False, fast_refit: bool = False) -> 
         prev_c = getattr(prev_eng, "best_C", None) if (fast_refit and prev_eng is not None) else None
         prev_c_taste = getattr(prev_eng, "best_C_taste", None) if (fast_refit and prev_eng is not None) else None
         prev_c_a = getattr(prev_eng, "best_C_A", None) if (fast_refit and prev_eng is not None) else None
-        prev_rbf_a = getattr(prev_eng, "best_rbf_A", None) if (fast_refit and prev_eng is not None) else None
-        prev_rbf_b = getattr(prev_eng, "best_rbf_B", None) if (fast_refit and prev_eng is not None) else None
-        prev_w_rbf_a = getattr(prev_eng, "taste_rbf_weight_A", None) if (fast_refit and prev_eng is not None) else None
-        prev_w_rbf_b = getattr(prev_eng, "taste_rbf_weight_B", None) if (fast_refit and prev_eng is not None) else None
 
         engine = core.EchoTasteEngine(tdrc=get_shared_tdrc())
         prog_placeholder = st.empty()
@@ -1549,14 +1545,6 @@ def get_or_load_engine(force_reload: bool = False, fast_refit: bool = False) -> 
             fit_kwargs["prev_best_C_taste"] = prev_c_taste
         if "prev_best_C_A" in fit_params:
             fit_kwargs["prev_best_C_A"] = prev_c_a
-        if "prev_rbf_A" in fit_params:
-            fit_kwargs["prev_rbf_A"] = prev_rbf_a
-        if "prev_rbf_B" in fit_params:
-            fit_kwargs["prev_rbf_B"] = prev_rbf_b
-        if "prev_w_rbf_A" in fit_params:
-            fit_kwargs["prev_w_rbf_A"] = prev_w_rbf_a
-        if "prev_w_rbf_B" in fit_params:
-            fit_kwargs["prev_w_rbf_B"] = prev_w_rbf_b
         if "uploaded_tracks" in fit_params:
             fit_kwargs["uploaded_tracks"] = get_uploaded_tracks()
         engine.fit_from_workspace(BASE_DIR, **fit_kwargs)
@@ -1846,12 +1834,12 @@ def main() -> None:
             if getattr(engine, "has_taste_head", False) and primary_taste is not None:
                 a_s = f"{a_auc * 100:.0f}%" if a_auc is not None else "—"
                 b_s = f"{b_auc * 100:.0f}%" if b_auc is not None else "—"
-                h_mode = getattr(engine, "taste_head_mode", "linear")
-                mode_tag = " · RBF" if h_mode == "rbf" else (" · Lin+RBF" if h_mode == "hybrid" else "")
+                w_a_pct = int(round(float(getattr(engine, "fusion_w_A", 0.40)) * 100.0))
+                ratio_tag = f" · {w_a_pct}:{100 - w_a_pct}"
                 st.caption(
                     t("dual_head_active", lang).format(
                         fused=f"{primary_taste * 100:.0f}%", a_auc=a_s, b_auc=b_s, defect=def_s
-                    ) + mode_tag
+                    ) + ratio_tag
                 )
             elif def_auc is not None:
                 st.caption(t("dual_head_warmup", lang).format(defect=def_s))

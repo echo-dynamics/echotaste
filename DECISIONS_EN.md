@@ -20,7 +20,7 @@ This document records the core audio signal-processing, machine-learning, and UX
 | **v4.4** | 5-Fold track-group ablation revealed 6× synthetic hard negatives (~85%) diluted real user Contrasts (~15%), pinning real `Contrast Track AUC` at `56.2%`. | **Decoupled Dual-Head Engine B:** separate Taste Head (Favorites vs. Real Contrast) and Defect Head (Favorites vs. 6 synthetic defects). | Taste Track AUC **`+7.5 pp`** (`56.2% → 63.7%`) and Defect AUC **`+3.3 pp`** (`73.4% → 76.7%`) simultaneously. |
 | **v4.5** | Nested-CV ablation revealed Engine A IQR Corridor scored **`43.3%`** on Discovery (active-learning selection bias) and A37/B24 needed 400× different L2 scales (`C=2.0` vs `0.005`). | **Orthogonal Late-Fusion (`40:60`) + Soft OOD Gate (`1.8σ`) + Track-Equal Sample Weighting** + decode-before-save ghost fix + NFKC/CJK Unicode & JP/KR iTunes storefronts. | Strict Nested-CV Track AUC **`54.4% → 70.5% (+16.1 pp)`**, Top-20 Hit **`60% → 80%`**; 98.5% library untouched by OOD gate. |
 | **v4.6** | First-principles code audit caught unused `Beat(Gated)` compute, single-loop C selection, same-artist/album leakage in track-grouped CV, and fixed `Reverb_Wash` IR seed (`777`). | Zero-filled unused 4th bank (~25% faster TD-RC), **Artist-Group Nested 5-Fold CV**, deterministic audio-hash IR seed. | Exposed **`16.7 pp`** same-artist mastering bubble (`91.1% → 74.4%`) for honest unseen-artist generalization metrics. |
-| **v4.7** | Linear head excelled on focused single-mood profiles (`75–84%`) but collapsed on mixed/multi-genre libraries (`40.5%`). | **Adaptive `Linear + WinRBF` Taste Head** (auto-enables window-level RBF-SVM or 50:50 blend only when inner artist-group CV improves by `≥ +2.5 pp`). | Preserved single-mood linear stability while boosting mixed-genre stress benchmarks (`+6.6` to `+19.7 pp`), 100% `v34_final` cache compatible. |
+| **v4.7** | Fixed `40:60` fusion lost AUC when one physical engine dominated a profile; experimental nonlinear `WinRBF` overfitted small/medium artist-grouped splits; scattered gate constants & edition duplicates needed cleanup. | **Pure-Linear + Deadzone-Adaptive Late-Fusion** (`40:60` inside `8 pp` deadzone, shifts `[0.25, 0.65]` beyond) + unified **`PHYSICS_CONFIG`** relative-dB/Gaussian gates + expanded multi-edition fingerprint (`Vinyl/CD/Deluxe/A1–B1`). | 6-profile mean **`61.46% → 69.42% (+7.96 pp)`** (`75.79%` across 5 clean profiles), 4–5× faster fitting, 100% `v34_final` cache compatible. |
 
 ---
 
@@ -36,11 +36,7 @@ This document records the core audio signal-processing, machine-learning, and UX
 ### ADR-02: Stage 0 Leak-Proof Normalization & Centered Log-Ratio (`CLR_dB`)
 * **Context:** With small personal datasets (10–50 tracks), linear classifiers easily exploit mastering loudness (`-8` vs `-14 LUFS`) or codec cutoff differences (FLAC 22 kHz vs. 128 kbps MP3 16 kHz) instead of musical texture. Furthermore, linear total-power band ratios distorted EQ diagnosis on mid-heavy tracks (`Pyramid Song`: boosting LowMid by `+6 dB` made Air/Sub appear `-3.8 dB` deficient).
 * **Decision:** Enforce stereo 44.1 kHz load → 6th-order zero-phase `16 kHz` Butterworth LPF (`sosfiltfilt`) → `-14.0 LUFS` ITU-R BS.1770 normalization (with `0.95` peak ceiling) before all feature extraction, and compute band balance via **Centered Log-Ratio**:
-
-$$
-\text{CLR}_b = L_b - \frac{1}{6}\sum_{j=1}^{6} L_j
-$$
-
+  $$\text{CLR}_b = L_b - \frac{1}{6}\sum_{j=1}^{6} L_j$$
 * **Trade-off:** Intentionally discards ultrasonic content above 16 kHz and absolute mastering loudness so FLAC, WAV, Deezer MP3, and iTunes M4A sit on one fair physical plane.
 
 ### ADR-03: Asymmetric Trap-Dynamics Reservoir (τ<sub>up</sub> ≪ τ<sub>down</sub>) & Removing `Beat(Gated)`
@@ -55,11 +51,11 @@ $$
   2. **Taste Head (`clf_B_taste`):** Favorites vs. real Contrast tracks (primary for Discovery, smoothly ramped from 3 to 8+ Contrasts).
 * **Verified Impact:** Simultaneous **`+7.5 pp`** Taste Track AUC and **`+3.3 pp`** Defect AUC with zero cache breakage.
 
-### ADR-05: Orthogonal Late-Fusion (`40:60`) + Soft OOD Gate (`1.8σ`) (v4.5)
+### ADR-05: Orthogonal Late-Fusion + Soft OOD Gate (`1.8σ`) (v4.5)
 * **Context:** Under active learning, users mainly add 👎 Contrast tracks that already passed the Engine A IQR Corridor, causing the isotropic corridor to score **`43.3%` AUC** (worse than random) on real Discovery boundaries while diluting Engine B (`68.1%`) down to `54.4%`. Meanwhile, Early Fusion (`[A37 + B24]`, `66.55%`) underperformed because inner CV consistently demanded **400× different L2 scales**: weak L2 for low-dim `A37` (`C = 2.0`) vs. strong L2 for high-dim `B24` (`C = 0.005`).
 * **Decision:**
   * Add an independently regularized 37-dim **Engine A Taste Head (`clf_A_taste`)**.
-  * Fuse probabilities late (`0.40 × A37 + 0.60 × B24`) for Discovery (`70.49%` Nested-CV Track AUC, Top-20 Hit `80%`).
+  * Fuse probabilities late (`A37 + B24`) for Discovery (`70.49%` Nested-CV Track AUC, Top-20 Hit `80%`).
   * Demote IQR Corridors in Discovery from a 55% additive score to a **Soft OOD Gate** (`exp(-0.25 * max(0, rms_exc - 1.80)^2)`): leaves 98.5% of in-distribution library tracks untouched while attenuating extreme `+4σ` out-of-domain genres to `36.6%`.
   * Keep IQR Corridors + Defect Head intact for Demo Mix Coach (`0.60 A_cor + 0.40 B_coach`).
 
@@ -70,10 +66,12 @@ $$
   * Group CV folds strictly by normalized **artist identity** and select hyperparameters strictly inside **inner folds** (`Artist-Group Nested 5-Fold CV`).
 * **Trade-off:** Reported sidebar AUC numbers look more conservative than single-loop track CV, but accurately reflect unseen-artist generalization.
 
-### ADR-07: Adaptive `Linear + WinRBF` Taste Head (v4.7)
-* **Context:** Across 5 real user profiles under Artist-Group Nested CV, `Linear` outperformed on focused single-mood profiles (`FreakTest` `75.3%` vs `66.8%`, `발라드실험1` `83.7%` vs `81.3%`), whereas window-level nonlinear `RBF-SVM` (`WinRBF`) dominated multi-genre/mixed profiles (`261214` `+19.7 pp`, `로컬취향통합` `+6.6 pp`, raising overall mean `70.1% → 72.7%`).
-* **Decision:** Always fit linear `clf_A_taste` (preserving zero-cost weight interpretability) and evaluate `WinRBF` (subsampled to ≤ 16 windows/track to keep SVM fit `< 80 ms`) inside nested inner folds. Activate `WinRBF` or a `50:50` linear+RBF blend **only if inner CV improves by `≥ +2.5 pp`** (parsimony margin).
-* **Trade-off:** Slightly longer initial full fit on larger profiles; interactive 👍/👎 clicks remain fast via `fast_refit` caching of `(best_C, best_rbf, taste_rbf_weight)`.
+### ADR-07: Pure-Linear + Deadzone-Adaptive Late-Fusion & Physical Refactor (v4.7)
+* **Context:** Across 6 real user profiles, fixed `40:60` fusion penalized profiles strongly dominated by one physical engine (e.g., dynamics-driven `Psyche_Lofi`/`FreakTest` vs. tonal/spatial `로컬취향통합`). Conversely, naive OOF ratio weighting (`ex_a/(ex_a+ex_b)`) drifted unnecessarily toward `0.50` on balanced profiles, and experimental `WinRBF` (`SVC`) suffered inner-CV winner's curse on small/medium artist-grouped splits.
+* **Decision:**
+  * **Pure-Linear Parsimony:** Keep both Engine A and Engine B Taste Heads strictly L2-regularized linear classifiers (removes `SVC`, 4–5× faster fitting, 100% interpretable, **`+4.72 pp`** higher 6-profile mean than `WinRBF`).
+  * **Deadzone-Adaptive Late-Fusion (`compute_deadzone_fusion_weight`):** Keep default **`40:60`** fixed whenever `|AUC_A - AUC_B| < 8 pp` (`0.00 pp` variance loss on balanced profiles), and shift smoothly within **`[0.25, 0.65]`** when one engine clearly leads (`+3.24 pp` leak-free artist-fold gain with zero regressions across all 6 profiles).
+  * **Unified `PHYSICS_CONFIG` & Multi-Edition Fingerprinting:** Consolidate all silence/fade thresholds into relative dB gates below track median RMS, unify all excess penalties and probability calibrations into `_gaussian_excess_gate` / `_calibrated_sigmoid`, and upgrade `track_fingerprint` to collapse Vinyl/CD/Deluxe/`A1–B1` side prefixes.
 
 ### ADR-08: Zero-Key Free Multi-Source Discovery & Cloud Session Architecture
 * **Context:** Spotify deprecated public preview/related endpoints (late 2024) and Last.fm paywalled free API keys (Dec 2026). Cloud visitors also needed zero-login persistence, audio download protection, and non-blocking privacy for uploaded demos.
@@ -97,21 +95,23 @@ Equally important to what we shipped is what we **tested and intentionally rejec
 | **MFCC `C2..C13` Timbre Features (24-dim)** | Separate subtle vocal/guitar timbre inside the same genre. | Caused severe small-sample overfitting across real profiles: Head A dropped **`-12.5 pp`** (`로컬취향통합`), **`-9.1 pp`** (`FreakTest`), **`-5.6 pp`** (`Psyche_Lofi`). |
 | **Track-Level Summary (`Arc [Med, Std]`, `Local kNN`)** | Compress windows into 1 vector/track to capture macro song arc. | Collapsing 5–50 windows into 1 row/track starved classifiers of samples, dropping 5-profile mean AUC by **`-6.6` to `-11.2 pp`** (`70.1% → 58.9%–63.5%`). |
 | **Time-Domain Sub/5ms Filterbank (`TD16`) & Harmony Color (`HARM8`)** | Fix 3-bin `Sub` FFT & 46 ms STFT attack smearing; add key/dissonance stats. | `TD16` added heavy CPU cost (`+161–339 ms/track`) with inconsistent taste gains (`+6.5 pp` FreakTest vs `-7.1 pp` 로컬취향통합); `HARM8` gave marginal changes (`-0.9` to `+2.4 pp`) — not worth breaking `v34_final` cache compatibility. |
+| **Adaptive Window-Level `WinRBF` (`SVC`)** | Capture nonlinear multi-mood boundaries automatically. | Across 6 real profiles under strict Artist-Group Nested CV, inner-fold winner's curse caused severe small/medium-N overfitting (`발라드실험1 -13.75 pp`, `FreakTest -7.96 pp`, `로컬취향통합 -4.16 pp`; 6-profile mean **`Pure Linear 69.42%` vs `WinRBF 64.70%`**). Even on a 173-track mixed library, Pure Linear matched RBF (`62.86%` vs `63.08%`). |
+| **OOF Platt Temperature (`T`) Calibration** | Replace fixed `T = 2.2` by fitting log-loss minimizing `T` per head. | Improved probability log-loss (`0.41 → 0.29`) but sharpened `T`, saturating top-ranked probabilities (`0.99+`) and hurting late-fusion ranking AUC by **`-0.3` to `-1.0 pp`**. Conservative `T = 2.2` preserves linear ranking resolution. |
 
 ---
 
 ## 4. Core Hyperparameter & Trade-off Reference Table (`v4.7`)
 
-| Component | Parameter | Value (`v4.7`) | Why This Value / Tuning Trade-off |
+| Component | Parameter (`PHYSICS_CONFIG`) | Value (`v4.7`) | Why This Value / Tuning Trade-off |
 | :--- | :--- | :--- | :--- |
-| **Stage 0** | `SR` / `LPF` / `target_lufs` | `44100 Hz` / `16 kHz` (6th-order) / `-14.0 LUFS` | Equalizes lossless FLAC vs. 128 kbps MP3/AAC bandwidth & mastering loudness. Raising LPF >16 kHz reintroduces codec leakage. |
+| **Stage 0** | `SR` / `LPF` / `target_lufs` / `trim_top_db` | `44100 Hz` / `16 kHz` (6th-order) / `-14.0 LUFS` / `42 dB` | Equalizes lossless FLAC vs. 128 kbps MP3/AAC bandwidth & loudness. Raising LPF >16 kHz reintroduces codec leakage. |
 | **STFT / Window** | `N_FFT` / `HOP_LENGTH` / `WIN_SEC` / `HOP_SEC` | `2048` / `512` (`11.61 ms`) / `8.0 s` / `4.0 s` | `HOP=512` cuts HPSS+STFT time 2.2× vs. `256` with negligible defect loss; `8s` windows capture 2s slow reverb tails cleanly. |
-| **Fade Guard** | `active_body_mask` thresholds | `rms >= 0.30*med` & `rms_p10 >= 0.08*med` | Removes intro/outro fades & sharp tail-outs (`Mizake The Mizan` 2:55 cliff) without dropping quiet verse passages. |
-| **Engine B Banks** | `n_nodes` / `rho` / `density` / `(τ_up, τ_down)` | `24` / `0.85` / `0.30` / `(5/25, 30/200, 150/2000 ms)` | `N=24` (`288` dims) gives `+1.5 pp` over `N=12` (`144` dims) at `< 0.1 s` extra fit time; `N=12` is the fallback for extreme edge targets. |
-| **Standardization** | `_soft_clip_z` / logit temp | `3.5 * tanh(z / 3.5)` / `T = 2.2` (Lin), `1.0` (RBF) | Prevents single-window outliers from pinning sigmoid probabilities to brittle `0%` / `100%` extremes. |
+| **Relative dB Gates** | `extract_quiet` / `body_active` / `tailout` | `-16.5/-26.0 dB` · `-10.5/-22.0 dB` · `-1.4 dB/+8 dB` | Unified EBU R128-style relative dB gates remove silence/tail-outs without dropping quiet verses. |
+| **Engine B Banks** | `n_nodes` / `rho` / `density` / `(τ_up, τ_down)` | `24` / `0.85` / `0.30` / `(5/25, 30/200, 150/2000 ms)` | `N=24` (`288` dims) gives `+1.5 pp` over `N=12` (`144` dims) at `< 0.1 s` extra fit time; `N=12` fits extreme edge targets. |
+| **Standardization** | `soft_z_limit` / `logit_temp_linear` | `3.5` (`3.5·tanh(z/3.5)`) / `2.2` | Prevents single-window outlier spikes and keeps top-end probabilities in the linear ranking regime. |
 | **L2 Grids** | `c_grid_A` / `c_grid_B` | `[0.05..5.0]` (`~2.0`) / `[0.005..2.0]` (`~0.005`) | Reflects 400× optimal regularization gap between 37-dim Engine A and 288-dim Engine B. |
-| **Adaptive RBF** | `RBF_GRID` / `RBF_PARSIMONY_MARGIN` / `max_per_track` | `C∈{0.5,1.5,3.0}`, `γ∈{"scale",0.015}` / `+0.025` / `16` | `+2.5 pp` inner-CV margin prevents unnecessary nonlinear variance on focused profiles; 16-win subsample bounds SVM latency `< 80 ms`. |
-| **Discovery Fusion** | `w_A : w_B` / `Soft OOD Gate` / `prox_thresh` | `0.40 : 0.60` (ramped) / `1.80σ` (`k=0.25`) / `1.60` | Balances tonal/spatial & temporal heads; `1.80σ` keeps 98.5% of library untouched while suppressing extreme OOD tracks. |
-| **Coach Fusion** | `w_A : w_B` / `B Taste:Defect` / `prox_thresh` | `0.60 : 0.40` / `30% : 70%` / `1.10` | Prioritizes physical IQR corridor & 6-defect sensitivity so DAW mixing advice stays causally grounded. |
+| **Deadzone Fusion** | `default_w_A` / `deadzone_pp` / `shift_gain` / `[min, max]` | `0.40` / `0.08` (`8 pp`) / `1.25` / `[0.25, 0.65]` | Zero variance loss inside `8 pp` deadzone; shifts smoothly to dominant engine beyond (`+3.24 pp` across 6 profiles). |
+| **Excess Gates** | `corridor_decay` / `ood_gate` / `prox` (disc·coach) | `0.35` / `1.80σ (0.25)` / `1.60 · 1.10 (0.20)` | Unified `_gaussian_excess_gate`; leaves 98.5% of library untouched while suppressing extreme OOD tracks. |
+| **Coach Fusion** | `coach_w_A` / `B Taste:Defect` | `0.60 : 0.40` / `30% : 70%` | Prioritizes physical IQR corridor & 6-defect sensitivity so DAW mixing advice stays causally grounded. |
 | **Tempo / Free** | Search range / `Free` cutoff / prior | `50–175 BPM` / `pulse_clarity < 0.14` / `110 BPM` | Eliminates ambient `180 BPM` false positives and 60–90 BPM 2× double-time traps. |
 | **Playback** | Auto-Level target / volume floor | `-16.0 LUFS` / `0.15` (attenuation-only) | CORS-safe ReplayGain equivalent; tames loud `-7 LUFS` masters without clipping quiet tracks. |
